@@ -20,22 +20,22 @@ This page describes how the live TaskOrbit system flows end-to-end at runtime.
 
 | Component | Status | Responsibility |
 |---|---|---|
-| FastAPI Backend `POST /pipeline/run` | ✅ Sprint 1 | Text-in → text-out entry point (current E2E path) |
-| LiveKit Agent Worker | 🔄 Sprint 2 | Joins LiveKit room, handles voice turns and interruptions |
-| Deepgram STT Adapter | 🔄 Sprint 2 | Converts incoming audio stream to text |
-| Orchestration Engine | ✅ Sprint 1 | Drives conversation through workflow steps, holds session state |
-| Agent Pool | ✅ Sprint 1 (partial) | Domain-specific agent implementations (sales, support) |
-| Tool / Integration Layer | ✅ Sprint 1 (stubbed) | data_extraction, end_call, agent_transfer |
-| ElevenLabs TTS Adapter | 🔄 Sprint 2 | Converts LLM text response back to audio |
-| Logging Service | 🔄 Future | structlog + LiveKit logs + key event logging |
+| FastAPI Backend `POST /pipeline/run` | Text-in → text-out entry point (current E2E path) |
+| LiveKit Agent Worker | Joins LiveKit room, handles voice turns and interruptions |
+| Deepgram STT Adapter | Converts incoming audio stream to text |
+| Orchestration Engine | Drives conversation through workflow steps, holds session state |
+| Agent Pool | Domain-specific agent implementations (sales, support) |
+| Tool / Integration Layer | data_extraction, end_call, agent_transfer |
+| ElevenLabs TTS Adapter  | Converts LLM text response back to audio |
+| Logging Service | structlog + LiveKit logs + key event logging |
 
 ### External Providers
 
 | Component | Status | Notes |
 |---|---|---|
-| LLM Provider | 🔄 Sprint 2 | OpenAI hardcoded path ready; API key needed |
-| Meisterwerk APIs | 🔄 Future | REST integration for tool calls |
-| PostgreSQL | 🔄 Future | Chat history, agent traces, tool call logs |
+| LLM Provider | OpenAI hardcoded path ready; API key needed |
+| Meisterwerk APIs| REST integration for tool calls |
+| PostgreSQL | Chat history, agent traces, tool call logs |
 
 ---
 
