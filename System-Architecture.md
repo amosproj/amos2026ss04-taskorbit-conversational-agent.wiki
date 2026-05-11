@@ -1,11 +1,13 @@
 # Taskorbit Conversational Agent System Architecture
 
 ## 1. Runtime Components Overview
-<img width="1083" height="1270" alt="Runtime Components Overview" src="https://github.com/user-attachments/assets/86082487-973e-44f8-9e70-a74014a925c4" />
+
+<img width="1310" height="1445" alt="Runtime Components Overview" src="https://github.com/user-attachments/assets/9402e656-37a1-4f4b-bd5c-cb1fe10f5346" />
+
 
 ## 2. Code Components Overview
-<img width="3970" height="1257" alt="Code Components Overview" src="https://github.com/user-attachments/assets/920d3885-a14c-4726-b2bc-807d94ff5d3f" />
 
+<img width="4096" height="2526" alt="Code Components Overview" src="https://github.com/user-attachments/assets/f0138306-895c-4da5-890e-f6a338f864d3" />
 
 ## 3. Technology Stack Summary
 
@@ -56,9 +58,7 @@ User speech is processed in a Python backend runtime, where:
 
 ---
 
-## 5. Sprint 1 Implementation Status
-
-> Added: Sprint 1 — Backend Foundation (#12)
+## 5. Current Implementation Status
 
 The diagrams above show the **full planned architecture**. The table below tracks what is implemented versus planned as of Sprint 1.
 
@@ -66,23 +66,23 @@ The diagrams above show the **full planned architecture**. The table below track
 
 | Component | File(s) | Status |
 |---|---|---|
-| Orchestration models | `orchestration/models.py` | ✅ Sprint 1 |
-| Task loader | `orchestration/task_loader.py` | ✅ Sprint 1 |
-| Session state | `orchestration/session.py` | ✅ Sprint 1 |
-| Orchestration engine | `orchestration/engine.py` | ✅ Sprint 1 |
-| LLM adapter | `agents/llm_adapter.py` | ✅ Sprint 1 (stubbed — OpenAI path ready) |
-| Domain agents | `agents/sales.py`, `agents/technical_support.py` | ✅ Sprint 1 |
-| Tools | `tools/data_extraction.py`, `tools/end_call.py`, `tools/agent_transfer.py` | ✅ Sprint 1 (stubbed) |
-| Pipeline API endpoint | `api/routes/pipeline.py` — `POST /pipeline/run` | ✅ Sprint 1 |
-| LiveKit token endpoint | `api/routes/livekit.py` — `POST /v1/livekit/token` | ✅ Sprint 1 |
-| Agent router / planner / handoff | `orchestration/agent_router.py` etc. | 🔄 Sprint 2 |
-| LiveKit agent worker | `livekit_agent/worker.py` | 🔄 Sprint 2 |
-| STT adapter (Deepgram) | `integrations/deepgram_client.py` | 🔄 Sprint 2 |
-| TTS adapter (ElevenLabs) | `integrations/elevenlabs_client.py` | 🔄 Sprint 2 |
-| Real LLM integration | `integrations/llm_client.py` | 🔄 Sprint 2 (API key needed) |
-| Session persistence | `database/` | 🔄 Sprint 2 |
-| Application service layer | `application/` | 🔄 Sprint 2 |
-| Logging service | `services/logging_service.py` | 🔄 Sprint 2 |
+| Orchestration models | `orchestration/models.py` | Done |
+| Task loader | `orchestration/task_loader.py` | Done |
+| Session state | `orchestration/session.py` | Done |
+| Orchestration engine | `orchestration/engine.py` | Done |
+| LLM adapter | `agents/llm_adapter.py` | Done (stubbed — OpenAI path ready) |
+| Domain agents | `agents/sales.py`, `agents/technical_support.py` | Done |
+| Tools | `tools/data_extraction.py`, `tools/end_call.py`, `tools/agent_transfer.py` | Done (stubbed) |
+| Pipeline API endpoint | `api/routes/pipeline.py` — `POST /pipeline/run` | Done |
+| LiveKit token endpoint | `api/routes/livekit.py` — `POST /v1/livekit/token` | Done |
+| Agent router / planner / handoff | `orchestration/agent_router.py` etc. | Planned |
+| LiveKit agent worker | `livekit_agent/worker.py` | Planned |
+| STT adapter (Deepgram) | `integrations/deepgram_client.py` | Planned |
+| TTS adapter (ElevenLabs) | `integrations/elevenlabs_client.py` | Planned |
+| Real LLM integration | `integrations/llm_client.py` | Planned |
+| Session persistence | `database/` | Planned |
+| Application service layer | `application/` | Planned |
+| Logging service | `services/logging_service.py` | Planned |
 
 ### Sprint 1 E2E pipeline (text-only, no voice)
 
@@ -94,15 +94,6 @@ POST /pipeline/run
     → session.py       (advance state)
     ← JSON response    { session_id, reply, current_step, is_complete }
 ```
-
-### Updated architecture diagrams (Architecture v2)
-
-The PlantUML source files reflecting the sprint 1 state — with built components marked green and planned components unmarked — are available in `Documentation/`:
-
-- `runtime_components_v2.puml` — Runtime Components Overview v2
-- `code_components_v2.puml` — Code Components Overview v2
-
----
 
 ## 6. Further Reading
 
