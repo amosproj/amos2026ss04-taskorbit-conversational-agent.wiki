@@ -2,12 +2,13 @@
 
 ## 1. Runtime Components Overview
 
-<img width="1310" height="1445" alt="Runtime Components Overview" src="https://github.com/user-attachments/assets/9402e656-37a1-4f4b-bd5c-cb1fe10f5346" />
+<img  alt="Runtime Components Overview" src="https://github.com/user-attachments/assets/9402e656-37a1-4f4b-bd5c-cb1fe10f5346" />
 
 
 ## 2. Code Components Overview
 
-<img width="4096" height="2526" alt="Code Components Overview" src="https://github.com/user-attachments/assets/f0138306-895c-4da5-890e-f6a338f864d3" />
+<img  alt="image" src="https://github.com/user-attachments/assets/04828f7c-0979-43c5-8705-c470f001e340" />
+
 
 ## 3. Technology Stack Summary
 
@@ -70,7 +71,7 @@ The diagrams above show the **full planned architecture**. The table below track
 | Task loader | `orchestration/task_loader.py` | Done |
 | Session state | `orchestration/session.py` | Done |
 | Orchestration engine | `orchestration/engine.py` | Done |
-| LLM adapter | `agents/llm_adapter.py` | Done (stubbed — OpenAI path ready) |
+| LLM adapter | `agents/llm_adapter.py` | Done (stubbed - LLM path ready) |
 | Domain agents | `agents/sales.py`, `agents/technical_support.py` | Done |
 | Tools | `tools/data_extraction.py`, `tools/end_call.py`, `tools/agent_transfer.py` | Done (stubbed) |
 | Pipeline API endpoint | `api/routes/pipeline.py` — `POST /pipeline/run` | Done |
