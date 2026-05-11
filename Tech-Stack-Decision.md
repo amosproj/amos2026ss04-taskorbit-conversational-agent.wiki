@@ -56,22 +56,12 @@ The decision came down to three concrete factors:
 
 | Role | Provider | Model | Status |
 |---|---|---|---|
-| LLM | OpenAI | gpt-4o-mini | 🔄 Sprint 2 (API key pending) |
-| STT | Deepgram | nova-3 | 🔄 Sprint 2 |
-| TTS | ElevenLabs | eleven_multilingual_v2 | 🔄 Sprint 2 |
+| LLM | OpenAI | gpt-4o-mini |  (API key pending) |
+| STT | Deepgram | nova-3 |  |
+| TTS | ElevenLabs | eleven_multilingual_v2 |  |
 
 **LLM provider note:** The LLM provider is currently hardcoded to the OpenAI path in `llm_adapter.py`. The model itself is read from the task JSON's `pipeline.llm` block — so switching models requires only changing the task file, not the code. Switching providers (e.g. to Gemini) requires updating `llm_adapter.py` once a decision is made.
 
 ---
 
-## What we deliberately did not adopt (and why)
-
-| Option | Why rejected |
-|---|---|
-| LangChain / LangGraph | Adds significant abstraction overhead for an orchestration pattern we control explicitly through our JSON schema. We own the orchestration logic. |
-| Node.js backend | LiveKit Python SDK is the primary agent path; splitting runtimes adds operational overhead. |
-| Monorepo tooling (Nx, Turborepo) | Project scale does not justify it yet. Standard Docker Compose is sufficient. |
-
----
-
-*See also: [Architecture Decisions — Sprint 1](Architecture-Decisions-Sprint-1) · [Getting Started](Getting-Started)*
+*See also: [Getting Started](Getting-Started)*

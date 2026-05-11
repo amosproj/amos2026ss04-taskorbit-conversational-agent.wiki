@@ -59,14 +59,21 @@ User speech is processed in a Python backend runtime, where:
 
 ---
 
+<<<<<<< Updated upstream
 ## 5. Current Implementation Status
+=======
+## 5. Sprint 3 Implementation Status
 
-The diagrams above show the **full planned architecture**. The table below tracks what is implemented versus planned as of Sprint 1.
+> Added: Sprint 3 — Backend Foundation (#12)
+>>>>>>> Stashed changes
+
+The diagrams above show the **full planned architecture**. The table below tracks what is implemented versus planned as of .
 
 ### Backend components
 
 | Component | File(s) | Status |
 |---|---|---|
+<<<<<<< Updated upstream
 | Orchestration models | `orchestration/models.py` | Done |
 | Task loader | `orchestration/task_loader.py` | Done |
 | Session state | `orchestration/session.py` | Done |
@@ -84,8 +91,27 @@ The diagrams above show the **full planned architecture**. The table below track
 | Session persistence | `database/` | Planned |
 | Application service layer | `application/` | Planned |
 | Logging service | `services/logging_service.py` | Planned |
+=======
+| Orchestration models | `orchestration/models.py` | 
+| Task loader | `orchestration/task_loader.py` | 
+| Session state | `orchestration/session.py` | 
+| Orchestration engine | `orchestration/engine.py` | 
+| LLM adapter | `agents/llm_adapter.py` |
+| Domain agents | `agents/sales.py`, `agents/technical_support.py` | 
+| Tools | `tools/data_extraction.py`, `tools/end_call.py`, `tools/agent_transfer.py` |
+| Pipeline API endpoint | `api/routes/pipeline.py` — `POST /pipeline/run` | 
+| LiveKit token endpoint | `api/routes/livekit.py` — `POST /v1/livekit/token` | 
+| Agent router / planner / handoff | `orchestration/agent_router.py` etc. | 
+| LiveKit agent worker | `livekit_agent/worker.py` | 
+| STT adapter (Deepgram) | `integrations/deepgram_client.py` | 
+| TTS adapter (ElevenLabs) | `integrations/elevenlabs_client.py` | 
+| Real LLM integration | `integrations/llm_client.py` |
+| Session persistence | `database/` | 
+| Application service layer | `application/` | 
+| Logging service | `services/logging_service.py` | 
+>>>>>>> Stashed changes
 
-### Sprint 1 E2E pipeline (text-only, no voice)
+###  E2E pipeline (text-only, no voice)
 
 ```
 POST /pipeline/run
@@ -96,11 +122,23 @@ POST /pipeline/run
     ← JSON response    { session_id, reply, current_step, is_complete }
 ```
 
+<<<<<<< Updated upstream
+=======
+### Updated architecture diagrams (Architecture v2)
+
+The PlantUML source files reflecting the  state — with built components marked green and planned components unmarked — are available in `Documentation/`:
+
+- `runtime_components_v2.puml` — Runtime Components Overview v2
+- `code_components_v2.puml` — Code Components Overview v2
+
+---
+
+>>>>>>> Stashed changes
 ## 6. Further Reading
 
 | Page | What's inside |
 |---|---|
-| [Architecture Decisions — Sprint 1](Architecture-Decisions-Sprint-1) | Detailed rationale for every conscious deviation from this diagram |
+| [Architecture Decisions — ](Architecture-Decisions-Sprint-1) | Detailed rationale for every conscious deviation from this diagram |
 | [Tech Stack Decision](Tech-Stack-Decision) | Full language and framework decision log |
 | [Agent Task Schema](Agent-Task-Schema) | The JSON contract driving the orchestration engine |
 | [Agent Task Example](Agent-Task-Example) | Full worked example with step-by-step walkthrough |
