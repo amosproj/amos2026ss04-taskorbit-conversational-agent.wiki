@@ -19,7 +19,6 @@ TaskOrbit solves this with **modular JSON-based orchestration**: the agent brain
 | Page | Description |
 |---|---|
 | [System Architecture](System-Architecture) | Runtime + code component diagrams, tech stack, key decisions |
-| [Architecture Decisions — Sprint 1](Architecture-Decisions-Sprint-1) | What was built, conscious deviations from the diagram, rationale |
 | [Tech Stack Decision](Tech-Stack-Decision) | Language and framework choices with rationale |
 
 ### 🚀 Getting Started
