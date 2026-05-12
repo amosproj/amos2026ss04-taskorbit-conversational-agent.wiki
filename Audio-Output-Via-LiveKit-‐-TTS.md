@@ -141,3 +141,10 @@ See `backend/.env.example` for the full list.
 4. Trigger a response → agent speaks back through the browser speakers
 5. Run TTS tests: `poetry run pytest backend/tests/test_livekit_agent_tts.py`
 6. To test a different voice: set `ELEVENLABS_VOICE_ID` in `backend/.env` and restart the worker
+
+
+## Known Limitations
+
+| Gap | Notes |
+|---|---|
+|Blinking cursor with Type Writer effect | The agent message should be returned in a typo text format instead of whole chunk being returned at once. |
