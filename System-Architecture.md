@@ -56,6 +56,7 @@ User speech is processed in a Python backend runtime, where:
 | **Configurable AI Pipeline** | A JSON configuration layer defines the providers used for STT (Deepgram), LLM (e.g., OpenAI or Gemini), and TTS (ElevenLabs). This abstraction allows easy switching of models and supports experimentation without changing core logic. |
 | **Real-Time Voice and Extensibility** | LiveKit and LiveKit Agents provide real-time audio streaming. The system supports multi-agent workflows, agent handoffs, and features such as greeting, data extraction, and workflow execution. It also supports multilingual interaction (e.g., English/German), ensuring responses match the user's language. |
 | **LiveKit Token Issuance** | The backend exposes `POST /v1/livekit/token` returning a signed JWT scoped to a single `(room, identity)` pair with a 6-hour TTL. The frontend calls this endpoint via the Vite proxy before invoking `Room.connect()` against LiveKit Cloud — the API secret stays server-side, and the browser only ever holds short-lived tokens. See the [LiveKit Cloud Setup](LiveKit-Cloud-Setup) page for the developer flow. |
+| **LLM Provider Integration** | OpenAI and Google Gemini are both supported, with per-task provider selection via `AgentConfig.llm.provider`. SDK-specific code is confined to `integrations/llm/openai_client.py` and `integrations/llm/gemini_client.py`; the orchestrator calls a single `LLMClient` Protocol, so adding a provider means writing one client + one factory branch. See the [LLM Integration](LLM-Integration) page for the developer flow. |
 
 ---
 

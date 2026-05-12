@@ -26,6 +26,7 @@ TaskOrbit solves this with **modular JSON-based orchestration**: the agent brain
 |---|---|
 | [Getting Started](Getting-Started) | Run the project locally — Docker, Poetry, test suite, curl examples |
 | [LiveKit Cloud Setup](LiveKit-Cloud-Setup) | Configure LiveKit credentials for voice integration |
+| [LLM Integration](LLM-Integration) | Configure OpenAI / Gemini credentials and per-task provider routing |
 
 ### 🤖 Agent Task System
 | Page | Description |
