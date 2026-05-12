@@ -1,8 +1,6 @@
-# Audio Input Via LiveKit - STT
-
 ## Overview
 
-TaskOrbit uses **Deepgram** for speech-to-text, wired into a **livekit-agents** `AgentSession`. Audio flows from the browser microphone through a LiveKit room, gets transcribed, and lands in the orchestrator as a plain-text message. The pipeline is push-to-talk: the backend only processes a turn when the user explicitly presses **Send**.
+TaskOrbit uses **Deepgram** for speech-to-text, wired into a **livekit-agents** `AgentSession`. Audio flows from the browser microphone through a LiveKit room, gets transcribed, and lands in the orchestrator as a plain-text message. The pipeline is push-to-talk: the backend only processes a turn when the user explicitly presses **Send** along with automatic send if there is a long pause (or silence) lasting greater than ~2 seconds.
 
 ---
 
@@ -15,7 +13,7 @@ Browser mic
 LiveKit Room
   │
   ▼
-Silero VAD  ─── detects speech start/end for framing
+Voice Activity Detection ─── detects speech start/end for framing
   │
   ▼
 Deepgram STT  ─── nova-3 model, multi-language
@@ -23,7 +21,7 @@ Deepgram STT  ─── nova-3 model, multi-language
   ▼
 AgentSession ChatContext  ─── accumulates user messages
   │
-  ▼  (only when Send button pressed → commit_turn data packet)
+  ▼  (when Send button pressed/long pause → commit_turn data packet)
 OrchestratorAgent.llm_node()
   │
   ▼
@@ -33,11 +31,39 @@ ConversationOrchestrator.process_message()
 ElevenLabs TTS  ─── reply audio streamed back
   │
   ▼
-TranscriptSynchronizer  ─── word-by-word transcript timed to audio
-  │
-  ▼
 lk.transcription topic  ─── received by frontend
 ```
+
+---
+
+## Turn/Message Commit: Two Modes
+
+### 1. Manual Send (Push-to-Talk)
+
+The user clicks the **Send** button in the UI. The frontend publishes a `{"type": "commit_turn"}` data packet over the LiveKit data channel. The worker receives it and triggers `session.generate_reply()`.
+
+```
+User clicks Send
+  → frontend: localParticipant.publishData({"type": "commit_turn"})
+  → worker: data_received event fires
+  → agent.request_reply() + session.generate_reply()
+```
+
+### 2. Auto-Send on Silence (2-second pause)
+
+When the user stops speaking for more than **2 seconds** while the mic is active, the frontend automatically commits the turn — no button press needed.
+
+```
+User stops speaking
+  → Silero VAD detects silence
+  → 2 s debounce timer starts in the frontend
+  → if no new speech within 2 s: publishData({"type": "commit_turn"})
+  → same path as manual Send
+```
+
+This is configured via the `silence_threshold_ms` field in the agent config (stored as `AgentConfig.vad.silence_threshold_ms`). The default is **2000 ms**.
+
+Both paths converge at the same `commit_turn` handler in the worker — the backend has no distinction between the two trigger sources.
 
 ---
 
@@ -85,9 +111,9 @@ AgentSession(
 
 **Key decisions:**
 
-- **`mode: manual`** — disables VAD-based auto-reply. The session never calls `llm_node` automatically on silence; it only fires when `session.generate_reply()` is called explicitly.
-- **`preemptive_tts: False`** — prevents the session from pre-warming TTS before Send is pressed, which would call `llm_node` a second time.
-- The **OpenAI LLM** is declared as a placeholder because `generate_reply()` requires an LLM to be registered. `OrchestratorAgent.llm_node()` fully overrides it — the OpenAI model is never called or billed.
+- **`mode: manual`** — disables VAD-based auto-reply on the backend. The session never calls `llm_node` automatically; it only fires when `session.generate_reply()` is called. The 2-second auto-send is implemented on the **frontend** side and still goes through `generate_reply()`.
+- **`preemptive_tts: False`** — prevents the session from pre-warming TTS before a turn is committed, which would call `llm_node` a second time.
+- The **OpenAI LLM** is a placeholder — `generate_reply()` requires an LLM to be registered but `OrchestratorAgent.llm_node()` fully overrides it. The OpenAI model is never called or billed.
 
 ---
 
@@ -95,7 +121,7 @@ AgentSession(
 
 **File:** `backend/src/taskorbit/livekit_agent/llm.py`
 
-Even with `mode: manual`, livekit-agents can call `llm_node` for preemptive generation. A flag prevents spurious replies:
+Even with `mode: manual`, livekit-agents can call `llm_node` preemptively. A flag gates it:
 
 ```python
 class OrchestratorAgent(Agent):
@@ -103,7 +129,7 @@ class OrchestratorAgent(Agent):
         self._reply_requested: bool = False
 
     def request_reply(self) -> None:
-        self._reply_requested = True
+        self._reply_requested = True   # called before generate_reply()
 
     async def llm_node(self, chat_ctx, tools, model_settings):
         if not self._reply_requested:
@@ -118,39 +144,24 @@ class OrchestratorAgent(Agent):
 
 **File:** `backend/src/taskorbit/worker.py`
 
-The worker:
-1. Joins the LiveKit room
-2. Listens for `{"type": "commit_turn"}` data packets (sent by the frontend Send button)
-3. Sets the guard flag, then calls `session.generate_reply()`
+The worker handles `commit_turn` regardless of whether it came from a manual Send or the 2-second auto-send — the packet is identical:
 
 ```python
 @ctx.room.on("data_received")
 def _on_data(packet: rtc.DataPacket) -> None:
     msg = json.loads(packet.data.decode("utf-8"))
     if msg.get("type") == "commit_turn":
-        agent.request_reply()           # arm the guard
-        session.generate_reply()        # trigger llm_node
-```
-
-Run locally:
-```bash
-poetry run taskorbit-worker dev
-```
-
-Or via Docker Compose (runs automatically):
-```bash
-docker compose up worker
+        agent.request_reply()
+        session.generate_reply()
 ```
 
 ---
 
 ### Chat Context → Orchestrator
 
-**File:** `backend/src/taskorbit/livekit_agent/llm.py`
+**File:** `backend/src/taskorbit/orchestration/__init__.py`
 
-`llm_node` receives the full `ChatContext` from livekit-agents. `_convert_chat_ctx_to_messages()` translates it into the orchestrator's `Message` list, keeping only `user`, `assistant`, and `system` entries with plain-text content.
-
-The orchestrator (`orchestration/__init__.py`) then uses only the **current turn's user messages** — everything after the last assistant message — to build its reply. This resets the input buffer after each Send:
+Uses only the **current turn's user messages** — everything after the last assistant message. This resets the buffer after each commit, whether manual or auto:
 
 ```python
 current_turn: list[Message] = []
@@ -161,7 +172,7 @@ for m in reversed(request.messages):
         current_turn.insert(0, m)
 ```
 
-**Deepgram overlap deduplication:** Deepgram sometimes sends the final word(s) as a trailing segment that duplicates the end of the previous result. The join step skips any message whose content is already a suffix of the accumulated text:
+**Deepgram overlap deduplication:** Deepgram sometimes sends the final word(s) as a trailing segment that duplicates the end of the full result. The join step skips any message already appearing as a suffix:
 
 ```python
 combined = ""
@@ -181,97 +192,44 @@ for m in current_turn:
 
 **File:** `frontend/src/hooks/useAgentTranscription.ts`
 
-Subscribes to the `lk.transcription` LiveKit topic. Both user STT and agent TTS-aligned transcripts arrive here, distinguished by participant identity.
-
-Uses the `TextStreamReader` async iterator — each yield is the **cumulative text** of that stream so far. This gives word-by-word updates as the `TranscriptSynchronizer` paces delivery:
+Subscribes to the `lk.transcription` LiveKit topic. Uses `TextStreamReader` async iteration — each yield is the cumulative text so far, giving word-by-word updates:
 
 ```typescript
 for await (const chunk of reader) {
   text = chunk;
   onSegment({ id: segmentId, role, text, isFinal: false });
 }
-// stream closed — mark final
 if (text) onSegment({ id: segmentId, role, text, isFinal: true });
 ```
 
-Only streams with `lk.transcribed_track_id` attribute are processed (others are ignored).
 
----
-
-### Word Accumulator (Typewriter Effect)
-
-**File:** `frontend/src/components/ConversationalChat.tsx`
-
-The `TranscriptSynchronizer` sends each word as a **separate stream** with its own `segmentId`. Without accumulation, every word would create a new transcript bubble.
-
-The accumulator folds words into one stable bubble per speaking turn:
-
-```typescript
-const agentTurnRef = useRef<{ id: string; text: string } | null>(null);
-const agentTurnTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-// in handleSegment:
-if (segment.role === "assistant") {
-  if (segment.isFinal) return;  // word-stream close signal — ignore
-
-  if (!agentTurnRef.current) {
-    agentTurnRef.current = { id: `agent-turn-${Date.now()}`, text: "" };
-  }
-  agentTurnRef.current.text += (text ? " " : "") + segment.text.trim();
-  call.upsertTurnById(agentTurnRef.current.id, "assistant", agentTurnRef.current.text, false);
-
-  // 1.5 s after last word → finalize bubble, reset for next turn
-  clearTimeout(agentTurnTimerRef.current);
-  agentTurnTimerRef.current = setTimeout(() => {
-    call.upsertTurnById(agentTurnRef.current.id, "assistant", agentTurnRef.current.text, true);
-    agentTurnRef.current = null;
-  }, 1500);
-}
-```
-
-**Why `isFinal` is ignored for assistant segments:** every word-stream closure fires `isFinal: true`, not just the last word of the sentence. The 1.5 s debounce is the actual sentence-end detector.
-
----
-
-### Blinking Cursor
-
-**File:** `frontend/src/components/history/TranscriptBubble.tsx`
-
-While a turn has `isFinal === false`, a blinking cursor is rendered at the end of the text:
-
-```tsx
-{isStreaming && (
-  <span className="animate-blink ml-0.5 inline-block w-[2px] rounded-full bg-current align-middle"
-        style={{ height: "1em" }} aria-hidden />
-)}
-```
-
-The `animate-blink` class is defined in `index.css`:
-
-```css
-@keyframes blink {
-  0%, 100% { opacity: 1; }
-  50%       { opacity: 0; }
-}
-@theme {
-  --animate-blink: blink 1s step-start infinite;
-}
-```
 
 ---
 
 ## State Flow (Per Turn)
 
 ```
-User taps mic → mic published → Deepgram transcribes (streaming)
+User taps mic → mic published → Silero VAD gates audio → Deepgram transcribes
   → interim STT segments update user bubble in real time
-  → user taps Send → frontend publishes {"type": "commit_turn"}
-  → worker receives packet → agent.request_reply() + session.generate_reply()
-  → llm_node fires → orchestrator echoes current-turn text
-  → ElevenLabs TTS generates audio
-  → TranscriptSynchronizer delivers words one-by-one timed to audio
-  → frontend accumulates words into one assistant bubble (typewriter)
-  → 1.5 s silence → bubble finalized, cursor disappears
+
+  ┌─ User clicks Send ──────────────────────────────────────────────┐
+  │                                                                  │
+  └─ User pauses for > 2 seconds (auto-send, same packet) ──────────┘
+                              │
+                              ▼
+              frontend: publishData({"type": "commit_turn"})
+                              │
+                              ▼
+              worker: agent.request_reply() + session.generate_reply()
+                              │
+                              ▼
+              llm_node → orchestrator echoes current-turn text
+                              │
+                              ▼
+              ElevenLabs TTS generates audio
+                              │
+                              ▼
+              Agent text appears in chat simultaneously
 ```
 
 ---
@@ -280,15 +238,14 @@ User taps mic → mic published → Deepgram transcribes (streaming)
 
 | File | Role |
 |---|---|
-| `backend/src/taskorbit/config.py` | Deepgram env vars (`DEEPGRAM_MODEL`, `DEEPGRAM_LANGUAGE`) |
-| `backend/src/taskorbit/livekit_agent/session.py` | STT + VAD wiring, push-to-talk config |
-| `backend/src/taskorbit/livekit_agent/llm.py` | `OrchestratorAgent`, push-to-talk guard, ChatContext → Message conversion |
-| `backend/src/taskorbit/worker.py` | Worker entrypoint, `commit_turn` handler |
+| `backend/src/taskorbit/config.py` | Deepgram env vars |
+| `backend/src/taskorbit/livekit_agent/session.py` | STT + VAD wiring, manual endpointing |
+| `backend/src/taskorbit/livekit_agent/llm.py` | Push-to-talk guard, ChatContext → Message conversion |
+| `backend/src/taskorbit/worker.py` | `commit_turn` handler (shared by manual + auto-send) |
 | `backend/src/taskorbit/orchestration/__init__.py` | Current-turn extraction, overlap deduplication |
 | `frontend/src/hooks/useAgentTranscription.ts` | LiveKit transcription stream subscription |
-| `frontend/src/components/ConversationalChat.tsx` | Word accumulator, typewriter debounce |
-| `frontend/src/components/history/TranscriptBubble.tsx` | Blinking cursor while streaming |
-| `frontend/src/index.css` | `blink` keyframe + `animate-blink` theme token |
+| `frontend/src/components/ConversationalChat.tsx` | Word accumulator, 2 s auto-send debounce |
+| `frontend/src/types/agentConfig.ts` | `silence_threshold_ms` config field |
 
 ---
 
@@ -296,11 +253,9 @@ User taps mic → mic published → Deepgram transcribes (streaming)
 
 1. Start the stack: `docker compose up --build`
 2. Open `http://localhost:5173` → click **Start Session**
-3. Click the mic button and speak a sentence
-4. Click **Send** — the user bubble should show the transcribed text
-5. The agent bubble should appear word-by-word in sync with the TTS audio, with a blinking cursor
-6. After the agent finishes speaking, the cursor disappears
-7. Worker logs should show `[STT] <your sentence>` once per Send press (not twice)
+3. **Manual send**: speak a sentence, click Send → echo appears word-by-word with blinking cursor
+4. **Auto-send**: speak a sentence, stop talking — after 2 seconds the turn commits automatically without clicking Send
+5. Worker logs should show `[STT] <your sentence>` exactly once per committed turn
 
 ---
 
@@ -308,6 +263,7 @@ User taps mic → mic published → Deepgram transcribes (streaming)
 
 | Gap | Notes |
 |---|---|
-| Language detection per-agent | `deepgram_language` is global; no per-session override yet. `language/__init__.py` stubs raise `NotImplementedError`. |
+| Language detection per-agent | `deepgram_language` is global; no per-session override. `language/__init__.py` raises `NotImplementedError`. |
 | Real LLM | Orchestrator currently echoes input. LLM wiring is a future sprint. |
-| Greeting TTS sync | `session.say(greeting)` speaks the greeting but the transcript synchronizer may deliver it before the frontend is fully ready. |
+| `silence_threshold_ms` not yet wired to backend | The config field exists in the schema; the 2 s value is currently hardcoded in the frontend debounce. |
+|Blinking cursor with Type Writer effect | The agent message should be returned in a typo text format instead of whole chunk being returned at once. |
