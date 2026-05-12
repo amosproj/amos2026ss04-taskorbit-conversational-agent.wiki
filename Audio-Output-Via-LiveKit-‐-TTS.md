@@ -1,11 +1,16 @@
-# Audio Output Via LiveKit - TTS Pipeline
-
 ## Overview
 
-TaskOrbit uses **ElevenLabs** to convert the orchestrator's text responses into speech, which is then streamed back to the user through a LiveKit room.
+TaskOrbit uses **ElevenLabs** to convert the orchestrator's text responses into speech. There are now **two TTS paths**:
+
+1. **Voice path** — `AgentSession` (livekit-agents) synthesises audio via `elevenlabs.TTS` and publishes it as a LiveKit audio track, played by `RoomAudioRenderer` in the browser.
+2. **Text path** — when the user types rather than speaks, the frontend calls `POST /v1/tts/synthesize` (a FastAPI route that proxies ElevenLabs directly) and plays the returned MP3 via `HTMLAudioElement`.
 
 ```
-Orchestrator response (text) → ElevenLabs TTS → audio track → LiveKit room → browser
+[Voice path]
+OrchestratorAgent reply (text) → AgentSession → elevenlabs.TTS plugin → LiveKit audio track → RoomAudioRenderer → browser speakers
+
+[Text path]
+Assistant text reply → POST /v1/tts/synthesize → ElevenLabs REST API → MP3 blob → HTMLAudioElement → browser speakers
 ```
 
 Provider configuration lives in `backend/src/taskorbit/config.py`. All API keys are injected via environment variables.
@@ -16,44 +21,105 @@ Provider configuration lives in `backend/src/taskorbit/config.py`. All API keys 
 
 | Component | File | Status |
 |-----------|------|--------|
-| TTS synthesis (ElevenLabs) | `backend/src/taskorbit/livekit_agent/__init__.py` | Done |
+| TTS wiring (`AgentSession` factory) | `backend/src/taskorbit/livekit_agent/session.py` | Done |
+| Orchestrator → LLM bridge (`OrchestratorAgent`) | `backend/src/taskorbit/livekit_agent/llm.py` | Done |
 | TTS config (voice ID, model, API key) | `backend/src/taskorbit/config.py` | Done |
-| Frontend audio playback (`RoomAudioRenderer`) | `frontend/src/components/ConversationalChat.tsx` | Done |
+| Text-path TTS REST endpoint | `backend/src/taskorbit/api/routes/tts.py` | Done |
+| Frontend voice audio (`RoomAudioRenderer`) | `frontend/src/components/ConversationalChat.tsx` | Done |
+| Frontend text-path TTS client | `frontend/src/lib/ttsApi.ts` | Done |
 | Multilingual TTS (language detection → voice) | `backend/src/taskorbit/language/__init__.py` | Stub |
 | TTS unit tests | `backend/tests/test_livekit_agent_tts.py` | Done |
 
 ---
 
+## Architecture Change from Sprint 2
+
+The old `VoicePipelineAgent` + `_run_tts()` pattern (in-repo worker) has been replaced:
+
+| Old | New |
+|-----|-----|
+| `VoicePipelineAgent` | `AgentSession` (newer livekit-agents API) |
+| `_run_tts()` in `livekit_agent/__init__.py` | `build_agent_session()` in `livekit_agent/session.py` |
+| In-repo `taskorbit-worker` CLI runs the agent | **LiveKit Cloud Agents** dispatch — no in-repo worker process |
+| Single TTS path | Two paths: voice (LiveKit) and text (`/v1/tts/synthesize`) |
+
+`livekit_agent/__init__.py` is now a thin re-export module; the implementation lives in `session.py` and `llm.py`.
+
+---
+
 ## How TTS Works
 
-### Backend — synthesizing speech
+### Voice Path — `AgentSession` (LiveKit)
 
-`_run_tts()` in `livekit_agent/__init__.py` initialises an `elevenlabs.TTS` instance and passes it to `VoicePipelineAgent`. The agent calls ElevenLabs automatically whenever the LLM produces a response:
+`build_agent_session()` in `livekit_agent/session.py` constructs an `AgentSession` with ElevenLabs TTS wired in. LiveKit Cloud Agents dispatch the session; there is no in-repo worker process.
 
 ```python
-from livekit.plugins import elevenlabs
+# backend/src/taskorbit/livekit_agent/session.py
+from livekit.agents import AgentSession
+from livekit.plugins import deepgram, elevenlabs, openai, silero
 
-tts = elevenlabs.TTS(
-    voice_id=settings.elevenlabs_voice_id,   # default: Rachel
-    model=settings.elevenlabs_model,         # "eleven_multilingual_v2"
-    api_key=settings.elevenlabs_api_key,
-)
-
-agent = VoicePipelineAgent(..., tts=tts)
-agent.start(ctx.room)
-await agent.say("Hello, I'm your TaskOrbit assistant. How can I help you today?")
+def build_agent_session(*, settings: Settings | None = None) -> AgentSession:
+    cfg = settings or get_settings()
+    return AgentSession(
+        vad=silero.VAD.load(),
+        stt=deepgram.STT(
+            api_key=cfg.deepgram_api_key,
+            model=cfg.deepgram_model,
+            language=cfg.deepgram_language,   # default: "multi"
+        ),
+        llm=openai.LLM(                        # placeholder — overridden by OrchestratorAgent.llm_node
+            model=cfg.openai_model,
+            api_key=cfg.openai_api_key or "sk-placeholder-not-used",
+        ),
+        tts=elevenlabs.TTS(
+            api_key=cfg.elevenlabs_api_key,
+            voice_id=cfg.elevenlabs_voice_id,  # default: Rachel
+            model=cfg.elevenlabs_model,        # "eleven_multilingual_v2"
+        ),
+        turn_handling={
+            "endpointing": {"mode": "manual"},           # push-to-talk
+            "preemptive_generation": {"preemptive_tts": False},
+        },
+    )
 ```
 
-### Frontend — playing the audio
+The `OrchestratorAgent` in `livekit_agent/llm.py` overrides `llm_node()` to route inference through `ConversationOrchestrator` instead of the OpenAI plugin. It guards against preemptive generation calls via a `request_reply()` flag — the session only produces a reply when `generate_reply()` is called explicitly from the data channel handler.
 
-`RoomAudioRenderer` in `ConversationalChat.tsx` auto-plays every remote audio track published into the LiveKit room. No additional code is needed to receive TTS audio — mounting this component is sufficient:
+### Text Path — REST Endpoint
+
+When the user sends a typed message, the frontend calls `POST /v1/tts/synthesize`. The FastAPI route proxies directly to the ElevenLabs REST API and returns MP3 audio:
+
+```python
+# backend/src/taskorbit/api/routes/tts.py
+@router.post("/synthesize")
+async def synthesize_speech(request: TTSSynthesizeRequest) -> Response:
+    # Calls https://api.elevenlabs.io/v1/text-to-speech/{voice_id}
+    # voice_settings: stability=0.75, similarity_boost=0.75, use_speaker_boost=True
+    # Returns: audio/mpeg (MP3)
+```
+
+Request body fields (all optional except `text`):
+- `text` — string, 1–5000 chars
+- `voice_id` — overrides `ELEVENLABS_VOICE_ID` env var
+- `model_id` — overrides `ELEVENLABS_MODEL` env var
+
+### Frontend
+
+`ConversationalChat.tsx` uses both TTS paths:
 
 ```tsx
 import { RoomAudioRenderer } from "@livekit/components-react";
+import { playSynthesizedSpeech } from "@/lib/ttsApi";
 
-// Inside <LiveKitRoom ...>
+// Voice path: RoomAudioRenderer auto-plays every remote audio track from the LiveKit room.
+// Mounted inside <LiveKitRoom> — no additional code needed.
 <RoomAudioRenderer />
+
+// Text path: called after receiving a typed assistant reply
+await playSynthesizedSpeech(assistantText, { signal: abortRef.current?.signal });
 ```
+
+`playSynthesizedSpeech` (in `frontend/src/lib/ttsApi.ts`) calls `/api/v1/tts/synthesize`, creates a blob URL, plays it via `HTMLAudioElement`, then revokes the URL.
 
 ---
 
@@ -93,20 +159,20 @@ Supported languages include: English, German, Spanish, French, Italian, Portugue
 
 ## Multilingual TTS (Planned — Step 3)
 
-Once `LanguageDetector.detect()` is implemented in `backend/src/taskorbit/language/__init__.py`, the detected language will be passed through the pipeline. ElevenLabs handles the multilingual output automatically via `eleven_multilingual_v2`:
+`LanguageDetector` in `backend/src/taskorbit/language/__init__.py` is a stub. The scope has been narrowed to **English and German** (initial sprint):
 
 ```python
-from langdetect import detect as _detect
-
 class LanguageDetector:
+    SUPPORTED: ClassVar[set[str]] = {"en", "de"}
+    FALLBACK: ClassVar[str] = "en"
+
     def detect(self, text: str) -> str:
-        try:
-            return _detect(text)
-        except Exception:
-            return "en"
+        raise NotImplementedError   # ← still a stub
 ```
 
-Add `langdetect` to `pyproject.toml` when implementing.
+A companion `get_stt_language_code()` helper (also a stub) will map an `AgentConfig.stt_language` value to Deepgram's `language` parameter. Deepgram already defaults to `"multi"` (automatic multilingual mode) via `DEEPGRAM_LANGUAGE`.
+
+ElevenLabs handles multilingual output automatically via `eleven_multilingual_v2` once language detection is wired in — no voice switching required.
 
 ---
 
@@ -115,6 +181,13 @@ Add `langdetect` to `pyproject.toml` when implementing.
 ```env
 ELEVENLABS_API_KEY=...
 ELEVENLABS_VOICE_ID=21m00Tcm4TlvDq8ikWAM   # optional — defaults to Rachel
+ELEVENLABS_MODEL=eleven_multilingual_v2     # optional — defaults as shown
+
+# LiveKit Cloud Agent dispatch
+LIVEKIT_URL=wss://...
+LIVEKIT_API_KEY=...
+LIVEKIT_API_SECRET=...
+LIVEKIT_AGENT_DISPATCH_NAME=CA_...         # optional — LiveKit Cloud agent ID
 ```
 
 See `backend/.env.example` for the full list.
@@ -125,22 +198,39 @@ See `backend/.env.example` for the full list.
 
 | File | Purpose |
 |------|---------|
-| `backend/src/taskorbit/livekit_agent/__init__.py` | TTS synthesis — `_run_tts()` and `VoicePipelineAgent` wiring |
-| `backend/src/taskorbit/config.py` | ElevenLabs voice ID, model, and API key settings |
-| `backend/src/taskorbit/language/__init__.py` | Language detection stub (feeds multilingual TTS) |
-| `frontend/src/components/ConversationalChat.tsx` | `RoomAudioRenderer` — plays TTS audio in browser |
-| `backend/tests/test_livekit_agent_tts.py` | TTS unit tests |
+| `backend/src/taskorbit/livekit_agent/session.py` | `build_agent_session()` — constructs `AgentSession` with ElevenLabs TTS |
+| `backend/src/taskorbit/livekit_agent/llm.py` | `OrchestratorAgent` — bridges orchestrator replies into the voice pipeline |
+| `backend/src/taskorbit/livekit_agent/__init__.py` | Re-export module (not the implementation) |
+| `backend/src/taskorbit/api/routes/tts.py` | `POST /v1/tts/synthesize` — text-path TTS REST endpoint |
+| `backend/src/taskorbit/config.py` | ElevenLabs voice ID, model, API key, and LiveKit dispatch settings |
+| `backend/src/taskorbit/language/__init__.py` | Language detection stub (feeds multilingual TTS — Step 3) |
+| `frontend/src/components/ConversationalChat.tsx` | `RoomAudioRenderer` (voice) + `playSynthesizedSpeech` (text) |
+| `frontend/src/lib/ttsApi.ts` | HTTP client for `POST /v1/tts/synthesize` |
+| `backend/tests/test_livekit_agent_tts.py` | TTS unit tests (assert `build_agent_session` wires ElevenLabs correctly) |
 
 ---
 
 ## Verification
 
-1. Start the worker: `poetry run taskorbit-worker`
+### Voice path
+1. Deploy the LiveKit Cloud Agent (wired via `LIVEKIT_AGENT_DISPATCH_NAME`)
+2. Start the backend: `poetry run taskorbit-api`
+3. Start the frontend: `npm run dev`
+4. Open browser → click "Start Call"
+5. Speak into mic → agent replies → audio plays through browser speakers via `RoomAudioRenderer`
+
+### Text path
+1. Start the backend: `poetry run taskorbit-api`
 2. Start the frontend: `npm run dev`
-3. Open browser → click "Start Call"
-4. Trigger a response → agent speaks back through the browser speakers
-5. Run TTS tests: `poetry run pytest backend/tests/test_livekit_agent_tts.py`
-6. To test a different voice: set `ELEVENLABS_VOICE_ID` in `backend/.env` and restart the worker
+3. Type a message in the chat input → agent replies → `playSynthesizedSpeech` plays the response
+
+### Tests
+```bash
+# TTS unit tests
+poetry run pytest backend/tests/test_livekit_agent_tts.py
+
+# Change voice: set ELEVENLABS_VOICE_ID in backend/.env and restart the backend
+```
 
 
 ## Known Limitations
