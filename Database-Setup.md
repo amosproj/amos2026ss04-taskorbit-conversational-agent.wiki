@@ -68,8 +68,8 @@ poetry run alembic upgrade head
 conversation_messages is the single source of truth for chat messages. It links to both conversations and users. The chat_histories table has been removed and replaced by extending conversation_messages with a user_id column.
 
 ## Environment Variables
-All credentials are managed in .env:
-DATABASE_URL=postgresql://taskorbit:taskorbit@localhost:5435/taskorbit
+Copy .env.example to .env and fill in your credentials:
+cp .env.example .env
 
 ## Running Tests
 cd backend
