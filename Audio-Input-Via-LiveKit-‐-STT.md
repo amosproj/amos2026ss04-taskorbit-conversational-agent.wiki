@@ -266,4 +266,4 @@ User taps mic → mic published → Silero VAD gates audio → Deepgram transcri
 | Language detection per-agent | `deepgram_language` is global; no per-session override. `language/__init__.py` raises `NotImplementedError`. |
 | Real LLM | Orchestrator currently echoes input. LLM wiring is a future sprint. |
 | `silence_threshold_ms` not yet wired to backend | The config field exists in the schema; the 2 s value is currently hardcoded in the frontend debounce. |
-|Blinking cursor with Type Writer effect | The agent message should be returned in a typo text format instead of whole chunk being returned at once. |
+
