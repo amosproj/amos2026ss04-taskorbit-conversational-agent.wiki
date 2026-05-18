@@ -60,11 +60,11 @@
 
 ---
 
-## 6. No-Speech Timeout (5 seconds)
+## 6. No-Speech Timeout (10 seconds)
 
 **Problem:** If the agent was waiting for a response and the user said nothing, the mic stayed open in the listening state indefinitely.
 
-**Fix:** A polling effect in `InCallControls` checks mic amplitude every 100 ms while `status === "recording"`. If the amplitude never crosses the speech floor (`45` out of 255) for 5 continuous seconds, the mic is disabled, continuous mode is exited, and the phase returns to `idle_in_call`.
+**Fix:** A polling effect in `InCallControls` checks mic amplitude every 100 ms while `status === "recording"`. If the amplitude never crosses the speech floor (`45` out of 255) for 10 continuous seconds, the mic is disabled, continuous mode is exited, and the phase returns to `idle_in_call`.
 
 This is distinct from silence detection (which fires ~2 seconds after the user *starts* speaking and then pauses).
 
