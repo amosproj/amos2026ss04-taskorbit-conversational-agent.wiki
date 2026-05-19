@@ -1,11 +1,11 @@
-# Agent Configuration Management
+#  Agent Configuration Management
     
      This system allows users to persist, retrieve, and manage modular agent definitions. It follows a JSON-based
      storage pattern to ensure the frontend can save complex pipeline settings without backend schema changes.
     
-     ## Overview
+    ## Overview
 
-     **Storage:** PostgreSQL with JSONB blobs for configuration data.
+    ** **Storage:**** PostgreSQL with JSONB blobs for configuration data.
      **Versioning:** Supports "Save as new" to branch existing configurations.
      **Smart Update:** Uses PUT logic to overwrite active configurations without ID collision.
 
