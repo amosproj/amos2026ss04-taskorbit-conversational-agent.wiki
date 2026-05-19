@@ -1,13 +1,14 @@
 # Database Setup
 
 ## Overview
-TaskOrbit uses PostgreSQL as its database, managed via SQLAlchemy and Alembic for migrations.
+TaskOrbit uses PostgreSQL as its database, managed via SQLAlchemy (async) and Alembic for migrations.
 
 ## Technology
-- Database: PostgreSQL 16
-- ORM: SQLAlchemy
-- Migrations: Alembic
-- Driver: psycopg
+- **Database:** PostgreSQL 16
+- **ORM:** SQLAlchemy (async)
+- **Migrations:** Alembic
+- **Driver:** psycopg (async)
+- **Test Driver:** aiosqlite (in-memory SQLite for tests)
 
 ## Local Development Setup
 
@@ -15,11 +16,34 @@ TaskOrbit uses PostgreSQL as its database, managed via SQLAlchemy and Alembic fo
 - Docker Desktop running
 
 ### Start the database
+```bash
 docker compose up -d postgres
+```
 
 ### Run migrations
+```bash
 cd backend
 poetry run alembic upgrade head
+```
+
+## API Endpoints
+
+### Conversations
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| POST | /v1/conversations | Create a new conversation |
+| GET | /v1/conversations | Get all conversations |
+| GET | /v1/conversations/{conversation_id}/messages | Get all messages for a conversation |
+| POST | /v1/conversations/process | Process a message and persist to DB |
+
+### Example — Get all conversations
+```bash
+curl http://localhost:8000/v1/conversations
+```
+Response:
+```json
+{"conversations": [{"id": "...", "agent_name": "TaskOrbit", "started_at": "..."}]}
+```
 
 ## Schema
 
@@ -65,13 +89,21 @@ poetry run alembic upgrade head
 | result | JSON | Tool execution result (nullable) |
 
 ## Canonical Message Store
-conversation_messages is the single source of truth for chat messages. It links to both conversations and users. The chat_histories table has been removed and replaced by extending conversation_messages with a user_id column.
+`conversation_messages` is the single source of truth for chat messages. It links to both conversations and users. The `chat_histories` table has been removed and replaced by extending `conversation_messages` with a `user_id` column.
+
+## Frontend Integration
+On page load, the frontend calls `GET /v1/conversations` to restore previous conversations. This is handled in `ConversationalChat.tsx` via a `useEffect` hook.
 
 ## Environment Variables
-Copy .env.example to .env and fill in your credentials:
+Copy `.env.example` to `.env` and fill in your credentials:
+```bash
 cp .env.example .env
+```
 
 ## Running Tests
+```bash
 cd backend
 poetry run pytest tests/test_crud.py -v
-Expected output: 11 passed
+poetry run pytest tests/test_conversations_route.py -v
+```
+Expected output: 11 passed (crud), 5 passed (conversations route)
