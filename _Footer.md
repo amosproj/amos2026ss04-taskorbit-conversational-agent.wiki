@@ -1,0 +1,1 @@
+DATABASE_URL=postgresql://taskorbit:taskorbit@localhost:5435/taskorbit
