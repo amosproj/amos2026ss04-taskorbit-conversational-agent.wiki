@@ -12,3 +12,25 @@
 ```bash
 docker compose up postgres -d
 cd backend && poetry run alembic upgrade head
+
+
+
+---
+
+## Block 1 — `GET /health`
+
+```markdown
+## GET /health
+
+Health check. Returns **200** if the backend is running.
+
+**GitHub:** General infrastructure (not tied to #47/#51/#52)
+
+### Response
+
+```json
+{
+  "status": "ok",
+  "service": "taskorbit-backend",
+  "version": "0.1.0"
+}
