@@ -1,23 +1,14 @@
-#  Agent Configuration Management
-    
-     This system allows users to persist, retrieve, and manage modular agent definitions. It follows a JSON-based
-     storage pattern to ensure the frontend can save complex pipeline settings without backend schema changes.
-    
-    ## Overview
+# API Reference
 
-    **Storage:** PostgreSQL with JSONB blobs for configuration data.
-     **Versioning:** Supports "Save as new" to branch existing configurations.
-     **Smart Update:** Uses PUT logic to overwrite active configurations without ID collision.
+**Base URL (local):** `http://localhost:8000`
 
-    The Team Relay
-   
-   Database Foundation:** @djv03 (Vineesh) - Implemented the `AgentConfiguration` model and sync CRUD logic.
-   **Save/Load Bridge:** @Asadraza17 (Asad) - Built the POST endpoint and the initial "Load Agent" UI components.
-   
-   **Management Lifecycle:** @shikharthakur2404 (Shikhar) - Implemented PUT/DELETE logic, UI management (Update/Delete buttons), and full backend test coverage.
-   
-    ## UI Features
-    1. **Save:** Creates a fresh entry in the database.
-    2. **Load:** Re-populates the entire configuration form from a saved JSON blob.
-    3. **Update:** (Smart Overwrite) Modifies the currently loaded agent ID.
-    4. **Delete:** Removes the agent from the database via the "Load agent" dropdown.
+**Auto-generated docs (Swagger UI):** http://localhost:8000/docs  
+**OpenAPI JSON:** http://localhost:8000/openapi.json
+
+**Frontend dev proxy:** The React app calls `/api/*`, which Vite forwards to the backend (see `frontend/vite.config.ts`). Example: `GET /api/v1/agent-configs` → `GET http://localhost:8000/v1/agent-configs`.
+
+**Database:** Agent configurations require PostgreSQL. Run migrations before using agent-config endpoints:
+
+```bash
+docker compose up postgres -d
+cd backend && poetry run alembic upgrade head
