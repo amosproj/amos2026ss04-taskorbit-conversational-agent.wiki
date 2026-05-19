@@ -5,7 +5,7 @@
     
     ## Overview
 
-    ** **Storage:**** PostgreSQL with JSONB blobs for configuration data.
+    **Storage:** PostgreSQL with JSONB blobs for configuration data.
      **Versioning:** Supports "Save as new" to branch existing configurations.
      **Smart Update:** Uses PUT logic to overwrite active configurations without ID collision.
 
