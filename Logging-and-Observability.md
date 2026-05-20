@@ -318,20 +318,41 @@ All container stdout is shipped to Loki automatically via Promtail. No code chan
 ### Useful LogQL queries
 
 ```logql
-# All errors from the backend
+# All errors from the backend (text path only)
 {service="backend"} | level = "error"
+
+# All errors across both backend and voice worker
+{service=~"backend|worker"} | level = "error"
 
 # All logs for a specific conversation
 {service="backend"} |= "conversation_id" | json | conversation_id = "abc-123"
 
-# LLM call latency above 2 seconds
-{service="backend"} | json | event = "llm_call_completed" | llm_api_latency_ms > 2000
+# LLM call latency above 2 seconds (both paths)
+{service=~"backend|worker"} | json | event = "llm_call_completed" | llm_api_latency_ms > 2000
 
-# Filter by trace ID (cross-request correlation)
+# Filter by trace ID (HTTP request correlation)
 {service="backend"} |= "a1b2c3d4e5f6"
 
 # TTS errors in the last hour
 {service="backend"} | json | event = "tts_elevenlabs_error"
+
+# Total prompt tokens today (text + voice combined)
+sum_over_time(
+  {service=~"backend|worker"} | json | event = "llm_call_completed"
+  | unwrap prompt_tokens [1d]
+)
+
+# Token consumption rate per minute (text + voice)
+rate(
+  {service=~"backend|worker"} | json | event = "llm_call_completed"
+  | unwrap prompt_tokens [1m]
+)
+
+# Voice worker STT/TTS timing events
+{service="worker"} | json | event =~ "tts_metrics_collected|stt_metrics_collected"
+
+# LLM config errors (missing API key)
+{service=~"backend|worker"} | json | event = "llm_config_error"
 ```
 
 ---
@@ -349,30 +370,33 @@ Grafana is available at `http://localhost:3000` (anonymous admin in dev). The **
 
 ### Dashboard panels
 
-| Row | Panel | Type |
-|---|---|---|
-| *(top)* | Total Requests (24h) | Stat |
-| *(top)* | Requests Count per endpoint | Stat (multi-series) |
-| *(top)* | Requests Average Duration | Bar gauge |
-| *(top)* | Total Exceptions / 5xx | Stat |
-| *(top)* | Percent of 2xx Requests | Timeseries |
-| *(top)* | Percent of 5xx Requests | Timeseries |
-| *(top)* | P99 Request Duration | Timeseries |
-| *(top)* | Requests In Progress | Timeseries |
-| *(top)* | Request Per Sec | Timeseries |
-| *(top)* | Log Type Rate (by level) | Timeseries (Loki) |
-| *(top)* | Log of All FastAPI App | Logs panel (Loki) |
-| HTTP Performance | HTTP Request Rate | Timeseries |
-| HTTP Performance | HTTP P95 Latency | Timeseries |
-| LLM & Pipeline | LLM Requests by Provider / Status | Timeseries |
-| LLM & Pipeline | LLM Response Size P95 | Timeseries |
-| LLM & Pipeline | Token Consumption Rate | Timeseries |
-| LLM & Pipeline | Cumulative Tokens Today | Timeseries |
-| LLM & Pipeline | Pipeline Latency P50 / P95 / P99 | Timeseries |
-| LLM & Pipeline | End-to-End Pipeline Latency P95 | Timeseries |
-| LLM & Pipeline | Conversation Error Rate by Type | Timeseries |
-| Logs & Traces | Backend Logs (ERROR + WARNING) | Logs panel (Loki) |
-| Logs & Traces | Request Trace Log Explorer | Logs panel (Loki, filter by `trace_id`) |
+| Row | Panel | Data source | Notes |
+|---|---|---|---|
+| *(top)* | Total Requests (24h) | Prometheus | |
+| *(top)* | Requests Count per endpoint | Prometheus | |
+| *(top)* | Requests Average Duration | Prometheus | |
+| *(top)* | Total Exceptions / 5xx | Prometheus | |
+| *(top)* | Percent of 2xx Requests | Prometheus | |
+| *(top)* | Percent of 5xx Requests | Prometheus | |
+| *(top)* | P99 Request Duration | Prometheus | |
+| *(top)* | Requests In Progress | Prometheus | |
+| *(top)* | Request Per Sec | Prometheus | |
+| *(top)* | Log Type Rate (by level) | Loki | CRITICAL / ERROR / WARNING / INFO coloured |
+| *(top)* | Log of All FastAPI App | Loki | Filtered by `$application` + `$log_query` |
+| HTTP Performance | HTTP Request Rate | Prometheus | |
+| HTTP Performance | HTTP P95 Latency | Prometheus | |
+| LLM & Pipeline | **Total Tokens Used Today** | **Loki** | `sum_over_time + unwrap prompt_tokens/completion_tokens [$__range]` over `{service=~"backend\|worker"}` — covers both text and voice turns |
+| LLM & Pipeline | LLM Requests by Provider / Status | Prometheus | |
+| LLM & Pipeline | LLM Response Size P95 | Prometheus | |
+| LLM & Pipeline | **Token Consumption Rate** | **Loki** | `rate() + unwrap prompt_tokens` — real-time across both paths |
+| LLM & Pipeline | **Cumulative Tokens Today** | **Loki** | `sum_over_time + unwrap [1d]` |
+| LLM & Pipeline | Pipeline Latency P50 / P95 / P99 | Prometheus | |
+| LLM & Pipeline | End-to-End Pipeline Latency P95 | Prometheus | |
+| LLM & Pipeline | Conversation Error Rate by Type | Prometheus | |
+| Logs & Traces | Backend Logs (ERROR + WARNING) | Loki | |
+| Logs & Traces | Request Trace Log Explorer | Loki | Filter by `trace_id` |
+
+> **Token panels use Loki, not Prometheus.** See the [Worker Metrics Server](#worker-metrics-server) section for why. Do not switch them back to Prometheus.
 
 > New HTTP routes are picked up automatically via `by(handler)` label grouping — no dashboard changes needed.
 
@@ -404,18 +428,20 @@ All variables are declared in `backend/.env.example`.
 |---|---|---|
 | `APP_ENV` | `development` | `development` → console logs; any other value → JSON logs |
 | `LOG_LEVEL` | `INFO` | Minimum log level: `DEBUG`, `INFO`, `WARNING`, `ERROR` |
-| `METRICS_ENABLED` | `true` | Exposes `GET /metrics` Prometheus endpoint |
+| `METRICS_ENABLED` | `true` | Exposes `GET /metrics` Prometheus endpoint on the FastAPI process |
 | `OTEL_ENABLED` | `false` | Initialises OpenTelemetry SDK (stdout exporter if no endpoint set) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | *(empty)* | gRPC OTLP endpoint, e.g. `http://otel-collector:4317` |
+| `PROMETHEUS_MULTIPROC_DIR` | *(empty)* | When set, enables prometheus_client multiprocess mode — **required for the LiveKit worker** so voice-session subprocess metrics are visible at `:8001/metrics`. Set to `/tmp/prometheus_multiproc` in docker-compose.yml for the worker service. Never remove this from the worker environment. |
 
 ### Docker Compose service ports
 
 | Service | Port | Purpose |
 |---|---|---|
-| `prometheus` | 9090 | Scrapes `/metrics` every 15s |
-| `loki` | 3100 | Log aggregation API |
-| `grafana` | 3000 | Dashboards (anonymous admin in dev) |
+| `prometheus` | 9090 | Scrapes `backend:8000/metrics` and `worker:8001/metrics` every **5 s** |
+| `loki` | 3100 | Log aggregation API (no auth — local dev only) |
+| `grafana` | 3000 | Dashboards (anonymous admin — local dev only) |
 | `promtail` | — | Sidecar; no host port |
+| `worker` metrics | 8001 | Prometheus endpoint for the LiveKit worker process (not exposed to host) |
 
 ---
 
@@ -425,14 +451,14 @@ All variables are declared in `backend/.env.example`.
 
    ```python
    from taskorbit.logging.setup import get_logger
-   log = get_logger(__name__)
+   logger = get_logger(__name__)
    ```
 
 2. **Log meaningful events** with structured key-value context:
 
    ```python
-   log.info("my_event_name", key1="value", key2=42)
-   log.error("my_error_name", error=str(exc), detail="what went wrong")
+   logger.info("my_event_name", key1="value", key2=42)
+   logger.error("my_error_name", error=str(exc), detail="what went wrong")
    ```
 
 3. **Measure latency** if the component makes network calls or has meaningful duration:
@@ -446,7 +472,14 @@ All variables are declared in `backend/.env.example`.
    _elapsed = time.perf_counter() - _start
 
    get_metrics().pipeline_latency_seconds.labels(stage="my_stage").observe(_elapsed)
-   log.info("my_event_completed", latency_ms=round(_elapsed * 1000, 1))
+   logger.info("my_event_completed", latency_ms=round(_elapsed * 1000, 1))
    ```
 
-4. **No registration needed** — Promtail picks up new containers automatically, and new `stage=` labels appear in Grafana's pipeline latency panel immediately.
+4. **To add a new LLM provider**, follow the pattern in `openai_client.py` and `gemini_client.py`:
+   - Call `get_metrics().llm_requests_total.labels(provider=..., model=..., status=...).inc()` in every `except` block and after the success log line
+   - Call `.llm_response_chars.labels(...).observe(len(text))` on success
+   - Call `.tokens_used_total.labels(..., token_type="prompt").inc(n)` and `token_type="completion"` on success
+   - Call `.pipeline_latency_seconds.labels(stage="llm_api_<provider>").observe(elapsed)` around the raw HTTPS call
+   - Pre-initialize the new provider's label combinations in `configure_default_metrics()` in `metrics.py`
+
+5. **No registration needed** — Promtail picks up new containers automatically, and new `stage=` labels appear in Grafana's pipeline latency panel immediately.
