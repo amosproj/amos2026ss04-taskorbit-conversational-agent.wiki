@@ -26,15 +26,35 @@ cd backend
 poetry run alembic upgrade head
 ```
 
+## Conversation Persistence (Auto-create on first message)
+
+### Behaviour
+When `POST /v1/conversations/process` is called, the backend automatically
+creates a `Conversation` row if one does not exist for the given
+`conversation_id`. Both the user message and assistant reply are then
+persisted to `conversation_messages`. This logic lives in
+`ConversationOrchestrator._persist_messages()` so it benefits both the
+REST route and any future voice path.
+
+### Frontend Wiring
+- On page load, `ConversationalChat.tsx` calls `GET /v1/conversations` and
+  displays a count of previous conversations.
+- The History page (`HistoryPage.tsx`) calls `GET /v1/conversations` to list
+  past conversations and `GET /v1/conversations/{id}/messages` to display
+  messages for a selected conversation.
+
+### SBOM Impact
+No new dependencies added in this feature.
+
 ## API Endpoints
 
 ### Conversations
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| POST | /v1/conversations | Create a new conversation |
-| GET | /v1/conversations | Get all conversations |
+| POST | /v1/conversations | Create a new conversation with a generated UUID |
+| GET | /v1/conversations | Get all conversations (used by frontend on page load) |
 | GET | /v1/conversations/{conversation_id}/messages | Get all messages for a conversation |
-| POST | /v1/conversations/process | Process a message and persist to DB |
+| POST | /v1/conversations/process | Process a message, auto-create conversation if needed, persist messages |
 
 ### Example — Get all conversations
 ```bash
@@ -61,9 +81,9 @@ Response:
 ### conversations
 | Column | Type | Description |
 |--------|------|-------------|
-| id | String | Primary key |
-| agent_id | String | Agent identifier |
-| agent_name | String | Agent display name |
+| id | String | Primary key (UUID, generated client-side or by POST /v1/conversations) |
+| agent_id | String | Agent identifier (from request agent_config) |
+| agent_name | String | Agent display name (from request agent_config) |
 | started_at | DateTime | Conversation start |
 | ended_at | DateTime | Conversation end (nullable) |
 
@@ -91,9 +111,6 @@ Response:
 ## Canonical Message Store
 `conversation_messages` is the single source of truth for chat messages. It links to both conversations and users. The `chat_histories` table has been removed and replaced by extending `conversation_messages` with a `user_id` column.
 
-## Frontend Integration
-On page load, the frontend calls `GET /v1/conversations` to restore previous conversations. This is handled in `ConversationalChat.tsx` via a `useEffect` hook.
-
 ## Environment Variables
 Copy `.env.example` to `.env` and fill in your credentials:
 ```bash
@@ -106,4 +123,4 @@ cd backend
 poetry run pytest tests/test_crud.py -v
 poetry run pytest tests/test_conversations_route.py -v
 ```
-Expected output: 11 passed (crud), 5 passed (conversations route)
+Expected output: 11 passed (crud), 9 passed (conversations route)
