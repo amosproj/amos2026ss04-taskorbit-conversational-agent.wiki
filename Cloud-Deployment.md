@@ -77,6 +77,24 @@ The `taskorbit-cicd` SA has exactly these roles (principle of least privilege):
 
 It cannot create or delete infrastructure — Terraform is the only path for that.
 
+---
+
+### What Terraform Provisions
+
+For reference, this table maps each Terraform module to the GCP resources it creates:
+
+| Module | GCP resources | Key file |
+|---|---|---|
+| `network` | VPC, subnet, Cloud Router, NAT gateway, VPC connector | `terraform/modules/network/main.tf` |
+| `iam` | 5 service accounts, Workload Identity pool + provider, IAM bindings | `terraform/modules/iam/main.tf` |
+| `registry` | Artifact Registry repository `taskorbit` (europe-west1) | `terraform/modules/registry/main.tf` |
+| `database` | Cloud SQL PostgreSQL 16, private IP only, regional HA, PITR backups | `terraform/modules/database/main.tf` |
+| `secrets` | 15 Secret Manager secrets prefixed `taskorbit-` | `terraform/modules/secrets/main.tf` |
+| `cloud_run` | 3 Cloud Run v2 services + Global HTTPS load balancer | `terraform/modules/cloud_run/main.tf` |
+| `scheduler` | Cloud Scheduler jobs: SQL stop (22:00 CET) / start (07:00 CET) Mon–Fri | `terraform/modules/scheduler/main.tf` |
+| `observability` | Prometheus + Loki + Grafana on Cloud Run, GCS bucket for logs | `terraform/modules/observability/main.tf` |
+
+
 ### Deploying manually (break-glass)
 
 If CI/CD is unavailable and you need to deploy urgently:
