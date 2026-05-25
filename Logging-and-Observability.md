@@ -279,6 +279,14 @@ else:
 
 > **Never remove `PROMETHEUS_MULTIPROC_DIR` from the worker environment** — doing so silently breaks all voice-turn token and latency metrics in Prometheus.
 
+### Production scraping (Cloud Run)
+
+In production, Prometheus scrapes both the backend and worker via their public HTTPS Cloud Run URLs — no auth token is required because both services have `allUsers` as `roles/run.invoker`. The scrape config stored in Secret Manager (`taskorbit-prometheus-config`) uses `scheme: https` and the host extracted from the Cloud Run URI.
+
+Do **not** add `credentials_file: /var/run/secrets/google/token` to the scrape config — that path is GKE-specific and does not exist on Cloud Run.
+
+The worker was originally configured with `INGRESS_TRAFFIC_INTERNAL_ONLY`, which blocked Prometheus from reaching port 8001. It now uses `INGRESS_TRAFFIC_ALL` so Prometheus can scrape it via the public URL. See `docs/Cloud-Deployment.md` for the full ingress policy table.
+
 ### Why Grafana token panels use Loki instead of Prometheus
 
 Combining `taskorbit_tokens_used_total` from both the `backend` (`:8000`) and `worker` (`:8001`) Prometheus jobs in a single Grafana stat panel requires two separate queries and manual addition. Loki is simpler: both processes log `llm_call_completed` with `prompt_tokens` / `completion_tokens` to stdout, Promtail ships all container logs to Loki, and a single LogQL query covers both text and voice turns:
@@ -297,15 +305,26 @@ sum_over_time(
 
 ## Log Aggregation (Loki + Promtail)
 
-All container stdout is shipped to Loki automatically via Promtail. No code changes are needed when adding new components — they are picked up immediately.
+All container stdout is shipped to Loki automatically. No code changes are needed when adding new components.
 
-### How it works
+### Local development (Docker Compose)
 
 1. Every backend process writes JSON logs to stdout
 2. Promtail reads Docker container stdout via the Docker socket (`/var/run/docker.sock`)
 3. Promtail parses the `level` and `event` JSON fields and promotes them to Loki labels
 4. Logs are pushed to Loki at `http://loki:3100/loki/api/v1/push`
 5. Grafana queries Loki for log exploration and alerting
+
+### Production (Cloud Run)
+
+There is no Docker daemon on Cloud Run, so Promtail cannot mount `/var/run/docker.sock`. The production pipeline is:
+
+1. Cloud Run writes container stdout → **Cloud Logging** (automatic, no config needed)
+2. A Cloud Logging sink (`taskorbit-loki-sink`) filters `taskorbit-backend` and `taskorbit-worker` log entries
+3. The sink publishes matching entries to the `taskorbit-loki-logs` Pub/Sub topic
+4. A Pub/Sub push subscription delivers messages to Loki's HTTP push endpoint with an OIDC token for auth
+
+**Known limitation:** Pub/Sub wraps each log entry in a base64 envelope; Loki's `/loki/api/v1/push` expects its own stream JSON format. Direct push may not parse correctly. The proper fix is a Promtail Cloud Run service configured with a `gcplog` Pub/Sub input source, which handles the envelope and forwards correctly-formatted entries to Loki.
 
 ### Loki labels
 
