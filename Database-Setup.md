@@ -34,7 +34,14 @@ creates a `Conversation` row if one does not exist for the given
 `conversation_id`. Both the user message and assistant reply are then
 persisted to `conversation_messages`. This logic lives in
 `ConversationOrchestrator._persist_messages()` so it benefits both the
-REST route and any future voice path.
+REST route and the voice path (LiveKit worker).
+
+### Voice Path
+The LiveKit worker opens a per-call `AsyncSession` and passes it to
+`build_default_agent(db=session, conversation_id=conversation_id)`.
+The `conversation_id` is generated client-side by the frontend and
+forwarded through the LiveKit JWT metadata so voice calls persist under
+the same id the History page uses to load messages.
 
 ### Frontend Wiring
 - On page load, `ConversationalChat.tsx` calls `GET /v1/conversations` and
