@@ -283,7 +283,10 @@ cd backend
 # Unit tests
 poetry run pytest tests/test_generic_api_tool.py -v
 
-# Schema tests (run from project root via CI; not inside backend container)
+# Schema tests
+# Run from the host with the full repo checked out, or via CI. Do not run
+# inside `docker compose exec backend` because the `schemas/` directory lives
+# at the project root and is not mounted into the backend container.
 poetry run pytest tests/test_agent_task_schema.py -v
 
 # Integration tests against real httpbin.org (requires internet)
@@ -328,7 +331,7 @@ These were intentionally not built in #66 so the first version stays focused. Op
 
 ## See Also
 
-- `Documentation/external-api-tools.md` — same content lives in the repo for in-tree reference and discoverability from the codebase
-- [Agent Routing Foundation](Agent-Routing-Foundation) — how the orchestrator decides which tool to dispatch
-- [Agent Task Schema](Agent-Task-Schema) — the JSON contract this tool variant extends
-- [Agent Configuration Management](Agent-Configuration-Management) — how saved agent configs round-trip through the FE
+- `Documentation/external-api-tools.md` in the main repo — same content lives in-tree for discoverability from the codebase
+- [[Agent Routing Foundation]] — how the orchestrator decides which tool to dispatch
+- [[Agent Task Schema]] — the JSON contract this tool variant extends
+- [[Agent Configuration Management]] — how saved agent configs round-trip through the FE
