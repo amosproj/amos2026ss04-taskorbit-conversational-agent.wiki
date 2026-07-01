@@ -9,14 +9,19 @@
 
 Component benchmarking compares **STT / LLM / TTS** pipeline configurations on:
 
-- **Latency** — per-stage and end-to-end (`llm_call`, `tool_call`, `total`) via real `/v1/conversations/process` API calls
+- **Latency** — per-stage and end-to-end via real `/v1/conversations/process` API calls
 - **Tool-call reliability** — correct tool selected; for `data_extraction`, whether extracted values appear in the reply
 
 Unlike the general LLM harness ([#86](https://github.com/amosproj/amos2026ss04-taskorbit-conversational-agent/issues/86), `run_benchmark.py`), this matrix drives full agent conversations with tools attached.
 
-**Current scope:** **text path only** (voice path removed from standard config).
+**Current scope:** **text + voice paths** (both in `component-benchmark.yaml`).
 
-> Voice E2E (mic → agent audio) is **out of scope** for this release. The text path measures LLM + tool latency via the conversation API. STT/TTS providers remain in the config matrix for pipeline comparison consistency; per-stage STT/TTS timing on the text path is not measured.
+| Path | What is measured |
+|------|------------------|
+| `text` | `llm_call`, `tool_call`, `total` via the conversation API |
+| `voice` | Same orchestration plus direct **STT** (Deepgram) and **TTS** (ElevenLabs or Deepgram) provider timing (`voice_stages.py`) |
+
+> **LiveKit mic → agent audio** is not what the harness measures. Production voice calls are tracked separately in Prometheus/Grafana. The voice path uses provider APIs + reference audio for reproducible cross-config comparison without a LiveKit session.
 
 ---
 
@@ -34,6 +39,7 @@ Unlike the general LLM harness ([#86](https://github.com/amosproj/amos2026ss04-t
 | 4 prompt categories (short/long, ± tools) | Done |
 | 2 pipeline configs in YAML | Done |
 | Per-stage `latency_ms` on API | Done |
+| Voice-path STT/TTS timing (`voice_stages.py`) | Done |
 | Tool reliability layer (`reliability.py`) | Done |
 | Aggregation + `index.csv` (`aggregate.py`) | Done |
 | Default config recommendation (`recommendation.py`) | Done |
@@ -79,6 +85,7 @@ At least **two** provider combinations are compared (`benchmarks/configs/compone
 - Backend running at `BENCHMARK_API_URL` (default `http://localhost:8000`)
 - `BENCHMARK_API_TOKEN` only if auth is enabled (optional in local dev)
 - Backend `.env`: `OPENAI_API_KEY`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL` for the two configs
+- Voice path additionally needs `DEEPGRAM_API_KEY` and `ELEVENLABS_API_KEY` (loaded by `run-local-demo.sh` from `backend/.env`)
 
 ### Dry run (no backend, ~5 seconds)
 
@@ -92,7 +99,7 @@ python runner/run_component_benchmark.py \
   --dry-run
 ```
 
-### Live run (text path)
+### Live run (text + voice, default config)
 
 ```bash
 export BENCHMARK_API_URL=http://localhost:8000
@@ -104,12 +111,23 @@ python runner/run_component_benchmark.py \
 
 ### Local smoke (1 repetition)
 
+From repo root (loads keys from `backend/.env`):
+
+```bash
+./benchmarks/scripts/run-local-demo.sh text    # text path only
+./benchmarks/scripts/run-local-demo.sh voice   # voice path only (STT + TTS timing)
+./benchmarks/scripts/run-local-demo.sh dry-run # no backend, ~5 seconds
+```
+
+Or manually:
+
 ```bash
 export BENCHMARK_API_URL=http://localhost:8000
 export PYTHONPATH=runner
 
 python runner/run_component_benchmark.py \
-  --config configs/component-benchmark-smoke.yaml
+  --config configs/component-benchmark-smoke.yaml \
+  --paths voice
 ```
 
 ### GPC standardized run
@@ -144,8 +162,8 @@ Each row includes:
 
 - `config` / `config_label` — STT, LLM, TTS providers and models
 - `prompt` — category, id, text, `expects_tool`, `expected_tool_type`, `expected_status`
-- `path` — `"text"`
-- `latency_ms` — `llm_call`, `tool_call`, `total`, `cumulative_total` (multi-turn)
+- `path` — `"text"` or `"voice"`
+- `latency_ms` — text: `llm_call`, `tool_call`, `total`, `cumulative_total`; voice adds `stt_processing`, `tts_synthesis`, `voice_turn`
 - `tool_reliability` — invocation, correct tool, result incorporated
 - `turn_index` / `turn_count`
 - `status` / `error`
@@ -189,12 +207,12 @@ Computed automatically by `aggregate.py` / `recommendation.py`:
 
 **Environment:** GPC _(date: ______)_  
 **Repetitions:** 5  
-**Path:** text
+**Path:** text + voice
 
-| Config | Avg total latency (ms) | Tool reliability rate | Notes |
-|--------|------------------------|----------------------|-------|
-| `cloud-openai-deepgram-elevenlabs` | — | — | |
-| `oss-ollama-deepgram-deepgram` | — | — | |
+| Config | Avg total text (ms) | Avg total voice (ms) | Tool reliability rate | Notes |
+|--------|---------------------|----------------------|----------------------|-------|
+| `cloud-openai-deepgram-elevenlabs` | — | — | — | |
+| `oss-ollama-deepgram-deepgram` | — | — | — | |
 
 **Recommended default:** _TBD after GPC run_
 
@@ -207,6 +225,13 @@ Computed automatically by `aggregate.py` / `recommendation.py`:
 | `cloud-openai-deepgram-elevenlabs` | — | — | — |
 | `oss-ollama-deepgram-deepgram` | — | — | — |
 
+#### Per-stage averages (voice path, GPC)
+
+| Config | stt_processing (ms) | llm_call (ms) | tts_synthesis (ms) | total (ms) |
+|--------|---------------------|---------------|----------------------|------------|
+| `cloud-openai-deepgram-elevenlabs` | — | — | — | — |
+| `oss-ollama-deepgram-deepgram` | — | — | — | — |
+
 #### Reliability by category (GPC)
 
 | Category | cloud-openai | oss-ollama |
@@ -218,26 +243,44 @@ Computed automatically by `aggregate.py` / `recommendation.py`:
 
 ---
 
-### Local smoke run (draft — NOT GPC)
+### Local voice smoke run (draft — NOT GPC)
+
+**Date:** 2026-07-01  
+**Environment:** Local Docker (`localhost:8000`)  
+**Repetitions:** 1 (`component-benchmark-smoke.yaml`, `--paths voice`)  
+**Path:** voice  
+**Results file:** `benchmarks/results/demo-20260701T120044/`
+
+> **Not used for final recommendation.** Single repetition, local keys. Use for demo evidence only; GPC run (5 reps) is authoritative.
+
+| Config | Avg total voice (ms) | Tool reliability | Voice turns |
+|--------|----------------------|------------------|-------------|
+| `cloud-openai-deepgram-elevenlabs` | 2,655.3 | 83.3% | 12 |
+| `oss-ollama-deepgram-deepgram` | 8,933.2 | 91.7% | 12 |
+
+_Run total: 24 rows, 13 succeeded / 11 failed (strict per-turn assertions on cloud config)._
+
+**Per-stage (voice path):**
+
+| Config | stt_processing | llm_call | tts_synthesis | total |
+|--------|----------------|----------|---------------|-------|
+| `cloud-openai-deepgram-elevenlabs` | 1,531 ms | — | 1,124 ms | 2,655 ms |
+| `oss-ollama-deepgram-deepgram` | 1,441 ms | 4,849 ms | 3,047 ms | 8,933 ms |
+
+**Draft recommendation (smoke only):** `cloud-openai-deepgram-elevenlabs` — lowest avg voice latency.
+
+**Final recommendation:** _Pending standardized GPC run (5 reps, text + voice) with stable API access._
+
+---
+
+### Local text smoke run (draft — NOT GPC, failed)
 
 **Date:** 2026-06-30  
 **Environment:** Local Docker (`localhost:8000`)  
-**Repetitions:** 1 (`component-benchmark-smoke.yaml`)  
+**Repetitions:** 1  
 **Path:** text  
-**Results file:** `benchmarks/results/local-20260630T204656/`
 
-> **Not used for final recommendation.** OpenAI was rate-limited (HTTP 429); Ollama hit 10s LLM timeouts on several multi-turn turns. Success rate was low (6/24 rows). Re-run on GPC with stable API access.
-
-| Config | Avg total latency (ms) | Tool reliability | Success rate (rows) |
-|--------|------------------------|------------------|---------------------|
-| `cloud-openai-deepgram-elevenlabs` | N/A (429 errors) | 83.3% | 1/12 |
-| `oss-ollama-deepgram-deepgram` | 22,100.4 | 91.7% | 5/12 |
-
-**Per-stage (Ollama only, successful rows):** llm_call ~5,404 ms · tool_call ~2.3 ms · total ~22,100 ms
-
-**Draft recommendation (invalid — do not use):** `oss-ollama-deepgram-deepgram` was auto-selected only because cloud config had no usable latency data.
-
-**Final recommendation:** _Pending standardized GPC run (5 reps) with stable API access._
+> **Not used.** OpenAI was rate-limited (HTTP 429); Ollama hit LLM timeouts. Low success rate (6/24 rows). Superseded by 2026-07-01 voice smoke for demo purposes.
 
 ---
 
@@ -246,7 +289,8 @@ Computed automatically by `aggregate.py` / `recommendation.py`:
 | Path | Purpose |
 |------|---------|
 | `benchmarks/runner/run_component_benchmark.py` | CLI entry point |
-| `benchmarks/runner/component_runner.py` | Multi-turn API driver |
+| `benchmarks/runner/component_runner.py` | Multi-turn API driver (text + voice paths) |
+| `benchmarks/runner/voice_stages.py` | Direct STT/TTS provider timing for voice rows |
 | `benchmarks/runner/turn_expectations.py` | Per-turn tool/status expectations |
 | `benchmarks/runner/reliability.py` | Authoritative reliability verdicts |
 | `benchmarks/runner/aggregate.py` | JSONL → `index.csv` + report |
@@ -254,7 +298,9 @@ Computed automatically by `aggregate.py` / `recommendation.py`:
 | `benchmarks/configs/component-benchmark.yaml` | Standard 5-rep matrix |
 | `benchmarks/configs/component-benchmark-smoke.yaml` | 1-rep local smoke |
 | `benchmarks/scripts/run-gpc-benchmark.sh` | GPC one-shot script |
+| `benchmarks/scripts/run-local-demo.sh` | Local dry-run / text / voice smoke |
 | `Documentation/component-benchmarking.md` | In-repo technical doc |
+| `Documentation/component-benchmarking-live-run.md` | Live API runbook |
 
 ---
 
@@ -270,6 +316,7 @@ Computed automatically by `aggregate.py` / `recommendation.py`:
 
 | Date | Change |
 |------|--------|
-| 2026-06-30 | Wiki page created; text-only matrix; OSS config switched to Ollama; per-turn reliability fixes |
-| 2026-06-30 | Local smoke run (draft results); GPC access requested from infra team |
-| _GPC run date_ | GPC results table filled after standardized benchmark |
+| 2026-06-30 | Wiki page created; OSS config switched to Ollama; per-turn reliability fixes |
+| 2026-06-30 | Local text smoke run (failed — 429/timeouts); GPC access requested from infra team |
+| 2026-07-01 | Voice path restored in standard config; local voice smoke run completed (`demo-20260701T120044`) |
+| _GPC run date_ | GPC results table filled after standardized benchmark (5 reps, text + voice) |
