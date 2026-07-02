@@ -1,4 +1,4 @@
-# SBOM & Legal Notices
+
 
 **Issue:** [#138 SBOM Automation & Legal Notices UI](https://github.com/amosproj/amos2026ss04-taskorbit-conversational-agent/issues/138)
 
