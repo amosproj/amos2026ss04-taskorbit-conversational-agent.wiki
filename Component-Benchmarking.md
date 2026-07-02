@@ -1,4 +1,4 @@
-# Component Benchmarking
+
 
 **Issue:** [#68 Component Benchmarking](https://github.com/amosproj/amos2026ss04-taskorbit-conversational-agent/issues/68)  
 **Branch:** `Feature-Component-Benchmarking-68`  
