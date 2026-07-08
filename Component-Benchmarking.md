@@ -35,7 +35,7 @@ Component benchmarking compares **STT / LLM / TTS** pipeline configurations on:
 | Aggregation + recommendation | ✅ Done |
 | **GPC standardized run** | **✅ Completed** |
 | **Wiki results table** | **✅ Filled below** |
-| Merge to `main` + PO sign-off | Pending |
+
 
 ---
 
