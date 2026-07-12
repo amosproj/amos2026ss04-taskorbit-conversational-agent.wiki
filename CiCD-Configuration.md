@@ -1,54 +1,67 @@
 # CI / CD — TaskOrbit Conversational Agent
 
+**Issue:** [#74 Documentation](https://github.com/amosproj/amos2026ss04-taskorbit-conversational-agent/issues/74)
+
 This document is the team-facing guide to the GitHub Actions pipeline. It
-covers what the pipeline does, how to reproduce its checks locally, how to
-debug a red build, and how to extend the pipeline as the project grows.
+covers what each workflow does, how to reproduce its checks locally, how to
+debug a red build, and how to extend the pipeline. There are **7** workflow
+files, not 3 — an earlier draft of this page only documented the two lint
+workflows and the smoke test. See [Cloud Deployment](Cloud-Deployment) for
+the full deployment/infrastructure story behind `deploy.yml`.
 
 ---
 
 ## Where the workflow files live
 
-| File                                            | Badge label          | What it does                                                                          |
-| ----------------------------------------------- | -------------------- | ------------------------------------------------------------------------------------- |
-| `.github/workflows/backend-lint.yml`            | **Backend Linting**   | Backend pipeline — install → ruff check → ruff format --check → pytest                |
-| `.github/workflows/frontend-lint.yml`           | **Frontend Linting**  | Frontend pipeline — `npm ci` → ESLint → Prettier `--check`                            |
-| `.github/workflows/start-web-service.yml`       | **Start Web Service** | Smoke test — boot the FastAPI service and curl `/health`; build the frontend bundle  |
-| `.github/actions/backend-bootstrap`             | _(composite)_         | Python + Poetry + cache + `poetry install`                                            |
-| `.github/actions/frontend-bootstrap`            | _(composite)_         | Node + npm cache + `npm ci`                                                           |
+| File | Badge label | What it does |
+|---|---|---|
+| `.github/workflows/backend-lint.yml` | **Backend Linting** | install → ruff check → ruff format --check → pytest |
+| `.github/workflows/frontend-lint.yml` | **Frontend Linting** | `npm ci` → ESLint → Prettier `--check` |
+| `.github/workflows/start-web-service.yml` | **Start Web Service** | Smoke test — boot FastAPI + curl `/health`; build the frontend bundle |
+| `.github/workflows/validate-agent-configs.yml` | **Validate agent configs** | Runs `scripts/validate_agent_configs.py` against PR changes |
+| `.github/workflows/verify-sbom.yml` | **Verify SBOM** | Regenerates the CycloneDX SBOM + frontend legal notices, fails if committed artifacts are stale |
+| `.github/workflows/benchmark.yml` | **Benchmark Environment** | Issue #86 — builds the benchmark image, dry-runs both pipeline configs, validates output structure |
+| `.github/workflows/deploy.yml` | **Deploy to GCP** | Builds images and deploys to Cloud Run — see [Cloud Deployment](Cloud-Deployment) |
+| `.github/actions/backend-bootstrap` | _(composite)_ | Python + Poetry + cache + `poetry install` |
+| `.github/actions/frontend-bootstrap` | _(composite)_ | Node + npm cache + `npm ci` |
 
-Each top-level workflow has its **own status badge** at the top of the
-repository [`README.md`](../README.md). The three workflows are
-independent: a regression in one doesn't block the others from running,
-which makes failures easier to localise on the PR checks page.
-
----
-
-## When the pipeline runs
-
-All three workflows trigger on the same events:
-
-- **Every push** to any branch.
-- **Every pull request** (regardless of target branch).
-- **Manual `workflow_dispatch`** — re-run from the Actions tab without
-  having to push.
-
-There are no `paths:` filters — every push and PR runs every workflow so
-the team always sees the same, predictable set of checks. Inside each
-workflow, jobs are chained with `needs:` so a broken stage short-circuits
-the run and the later (more expensive) stages don't waste runner minutes.
-
-Each workflow has its own `concurrency` group so a fresh push to the
-same branch cancels the previous in-flight run for that workflow only —
-saving runner minutes during fast iteration without affecting the others.
+Each top-level workflow has its own status badge in the repository
+[`README.md`](../README.md). Workflows are independent of each other — a
+regression in one doesn't block the others from running, which makes
+failures easier to localise on the PR checks page.
 
 ---
 
-## What the pipelines do
+## When each pipeline runs
 
-Each workflow checks out the repo and uses the shared bootstrap
-composite (Python+Poetry+venv cache, or Node+npm cache) at the start of
-every job. Steps inside a workflow run sequentially via `needs:`; the
-three workflows themselves run in parallel.
+Unlike an earlier version of this page claimed, **not every workflow runs on
+every push**. Triggers differ per workflow:
+
+| Workflow | Trigger |
+|---|---|
+| Backend Linting | Every push, every PR, any branch |
+| Frontend Linting | Every push, every PR, any branch |
+| Start Web Service | Every push, any branch (`branches: ["**"]`) |
+| Validate agent configs | PR opened / synchronize / reopened |
+| Verify SBOM | Push to `main` or `prod`, every PR, manual `workflow_dispatch` |
+| Benchmark Environment | Push to `feature/benchmarking-environment`, manual `workflow_dispatch` |
+| Deploy to GCP | `workflow_run` — fires after **Start Web Service** completes successfully on branch **`prod`** — plus manual `workflow_dispatch` |
+
+There are no `paths:` filters on the lint/smoke workflows — every push and PR
+on any branch runs all three of them, so the team always sees the same,
+predictable core checks. Inside each workflow, jobs are chained with
+`needs:` so a broken stage short-circuits the run.
+
+Each workflow has its own `concurrency` group so a fresh push to the same
+branch cancels the previous in-flight run for that workflow only.
+
+---
+
+## What the core pipelines do
+
+Each of the three always-on workflows checks out the repo and uses the
+shared bootstrap composite (Python+Poetry+venv cache, or Node+npm cache) at
+the start of every job.
 
 ```mermaid
 flowchart LR
@@ -69,12 +82,12 @@ flowchart LR
 
 ### Backend Linting (`backend-lint.yml`)
 
-| Job id (for `act -j`) | Display name                | What it runs                      |
-| --------------------- | --------------------------- | --------------------------------- |
-| `install`             | 1. Install                  | Bootstrap + import smoke check    |
-| `lint`                | 2. Lint (ruff check)        | Bootstrap + `ruff check .`        |
-| `format`              | 3. Format (ruff format)     | Bootstrap + `ruff format --check` |
-| `tests`               | 4. Tests (pytest)           | Bootstrap + `pytest`              |
+| Job id (for `act -j`) | Display name | What it runs |
+|---|---|---|
+| `install` | 1. Install | Bootstrap + import smoke check |
+| `lint` | 2. Lint (ruff check) | Bootstrap + `ruff check .` |
+| `format` | 3. Format (ruff format) | Bootstrap + `ruff format --check` |
+| `tests` | 4. Tests (pytest) | Bootstrap + `pytest` |
 
 - Python `3.11` matches `backend/.python-version` and `backend/Dockerfile`.
 - `ruff` is configured in `backend/pyproject.toml` (`[tool.ruff]`).
@@ -84,50 +97,77 @@ flowchart LR
 
 ### Frontend Linting (`frontend-lint.yml`)
 
-| Job id (for `act -j`) | Display name                  | What it runs                       |
-| --------------------- | ----------------------------- | ---------------------------------- |
-| `install`             | 1. Install                    | Bootstrap + tool versions          |
-| `lint`                | 2. Lint (ESLint)              | Bootstrap + `npm run lint`         |
-| `format`              | 3. Format (Prettier --check)  | Bootstrap + `npm run format:check` |
+| Job id (for `act -j`) | Display name | What it runs |
+|---|---|---|
+| `install` | 1. Install | Bootstrap + tool versions |
+| `lint` | 2. Lint (ESLint) | Bootstrap + `npm run lint` |
+| `format` | 3. Format (Prettier --check) | Bootstrap + `npm run format:check` |
 
 - Node `20` LTS.
 - ESLint flat config in `frontend/eslint.config.js`, Prettier config in
   `frontend/.prettierrc.json`, ignore lists in `frontend/.prettierignore`.
-- The lint step fails on **errors** only. Warnings (for example, the
-  `react-refresh/only-export-components` advisories triggered by some
-  shadcn-generated components) are printed but do not fail the build.
-  To gate on a specific warning, raise its severity to `error` in the
-  flat config rather than reintroducing `--max-warnings=0` globally.
-- No test step — there is no test suite yet (see "Extending" below).
+- The lint step fails on **errors** only. Warnings are printed but do not
+  fail the build. To gate on a specific warning, raise its severity to
+  `error` in the flat config.
+- No test step — there is no frontend test suite yet.
 
 ### Start Web Service (`start-web-service.yml`)
 
 A smoke-test pipeline that proves both halves of the stack actually
-*start* — not just lint clean. This catches breakages that lint can't
-see (missing imports, broken bootstraps, broken Vite/TypeScript builds).
+*start* — not just lint clean.
 
-| Job id (for `act -j`) | Display name                 | What it runs                                                                                          |
-| --------------------- | ---------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `backend`             | Backend — boot & /health     | Boots `taskorbit-api` on `127.0.0.1:8000`, polls `/health`, asserts `"status":"ok"`, then tears down  |
-| `frontend`            | Frontend — production build  | `npm run build` (which runs `tsc -b && vite build`); checks `dist/index.html` exists                  |
+| Job id (for `act -j`) | Display name | What it runs |
+|---|---|---|
+| `backend` | Backend — boot & /health | Boots `taskorbit-api` on `127.0.0.1:8000`, polls `/health`, asserts `"status":"ok"`, then tears down |
+| `frontend` | Frontend — production build | `npm run build` (`tsc -b && vite build`); checks `dist/index.html` exists |
 
 - The backend job runs with `APP_ENV=production` so `uvicorn` does **not**
-  enable auto-reload. Auto-reload spawns a worker subprocess and changes
-  PID handling; production mode keeps the PID stable and cleanup simple.
+  enable auto-reload.
 - `/health` does not touch the database, so this smoke test does not
   require Postgres or any other external service.
 - On failure, the API log is uploaded as a workflow artifact
   (`backend-smoke-api-log`) for offline inspection.
 
+### Validate agent configs (`validate-agent-configs.yml`)
+
+Runs `python3 scripts/validate_agent_configs.py` on every PR
+(opened/synchronize/reopened) to catch malformed agent configuration JSON
+before it merges.
+
+### Verify SBOM (`verify-sbom.yml`)
+
+Installs Syft `v1.38.2`, runs `./scripts/generate-sbom.sh` to regenerate
+`Documentation/sbom.cyclonedx.json` and
+`frontend/src/generated/legal-notices.json`, then runs
+`git diff --exit-code` against both files. If regeneration produces a diff,
+the committed artifacts are stale and the job fails with a message telling
+the author to re-run the script and commit. See
+[SBOM & Legal Notices](SBOM-&-Legal-Notices).
+
+### Benchmark Environment (`benchmark.yml`)
+
+Issue #86. Validates the benchmarking harness (build → dry-run both pipeline
+configs → check `results.jsonl`/`index.csv` structure → upload `results/` as
+an artifact) using `--dry-run` so no provider API keys are needed in CI.
+Real provider runs happen locally or in scheduled jobs, not in this
+workflow. See [Component Benchmarking](Component-Benchmarking).
+
+### Deploy to GCP (`deploy.yml`)
+
+Builds and deploys to Cloud Run after the smoke test passes on `prod`. This
+is documented in full in [Cloud Deployment](Cloud-Deployment) — including
+the current static-key GCP authentication and the pending Workload Identity
+migration — rather than duplicated here.
+
 ---
 
 ## Caching
 
-| Layer                    | Cached path           | Key                                                |
-| ------------------------ | --------------------- | -------------------------------------------------- |
-| Backend pip wheels       | `~/.cache/pip`        | Managed by `actions/setup-python` (`cache: pip`)   |
-| Backend Poetry venv      | `backend/.venv`       | `poetry-v1-${{ hashFiles('backend/poetry.lock') }}` |
-| Frontend npm registry    | `~/.npm`              | Managed by `actions/setup-node` (`cache: npm`)     |
+| Layer | Cached path | Key |
+|---|---|---|
+| Backend pip wheels | `~/.cache/pip` | Managed by `actions/setup-python` (`cache: pip`) |
+| Backend Poetry venv | `backend/.venv` | `poetry-v1-${{ hashFiles('backend/poetry.lock') }}` |
+| Frontend npm registry | `~/.npm` | Managed by `actions/setup-node` (`cache: npm`) |
 
 The `.venv` cache key includes the lockfile hash, so changing
 `backend/poetry.lock` automatically invalidates the cache. If a cache ever
@@ -141,48 +181,36 @@ key in `.github/actions/backend-bootstrap/action.yml`.
 The repository ships a [`pre-commit`](https://pre-commit.com/) config at
 [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) that runs the same
 lint/format checks **automatically on every `git commit`**, scoped to the
-files you actually staged. This catches issues before they reach CI.
+files you actually staged.
 
 What runs on commit:
 
 - **Generic hygiene** — trim trailing whitespace, fix end-of-file newline,
   check YAML/TOML, check for merge conflict markers, block large files
   (>1 MB).
-- **Backend** — `ruff --fix` (lint, auto-applies safe fixes) and
-  `ruff format` (format) for any staged `.py` file under `backend/`.
-- **Frontend** — `eslint --fix` and `prettier --write` for any staged
-  `.ts`/`.tsx`/`.css` file under `frontend/`. These call the project's
-  own `frontend/node_modules/.bin/` binaries, so the exact pinned
-  versions from `package-lock.json` are used.
+- **Backend** — `ruff --fix` and `ruff format` for staged `.py` files under `backend/`.
+- **Frontend** — `eslint --fix` and `prettier --write` for staged
+  `.ts`/`.tsx`/`.css` files under `frontend/`, using the project's own
+  `frontend/node_modules/.bin/` binaries.
 
 ### One-time setup (Poetry-based, recommended)
 
 `pre-commit` is already declared in `backend/pyproject.toml`'s dev
-dependencies (`pre-commit = "^4.0.0"`), so `poetry install` in `backend/`
-is the only install you need.
+dependencies (`pre-commit = "^4.0.0"`), so `poetry install` in `backend/` is
+the only install you need.
 
 ```bash
-# 1. Install backend dev deps — this brings in pre-commit, ruff, pytest, etc.
 cd backend && poetry install --with dev && cd ..
-
-# 2. Wire the git hook. Run from the repo root so pre-commit can find
-#    .pre-commit-config.yaml. `poetry -C backend run` uses the venv
-#    from backend/ but keeps your shell at the repo root.
 poetry -C backend run pre-commit install
-
-# 3. Frontend hooks call the project's local node_modules binaries.
 cd frontend && npm install && cd ..
 ```
 
-After step 2, every `git commit` automatically runs the hooks against the
-files you staged. Hooks that auto-fix (ruff, prettier, eslint) will write
-the corrected file to disk; in that case the commit aborts so you can
-re-stage and re-run `git commit`.
+After the second command, every `git commit` automatically runs the hooks
+against the files you staged. Hooks that auto-fix (ruff, prettier, eslint)
+write the corrected file to disk; the commit aborts so you can re-stage and
+re-run `git commit`.
 
 ### Alternative: install pre-commit standalone
-
-If you'd rather not depend on the backend Poetry env (e.g. you only work
-on the frontend), any of these work too:
 
 ```bash
 pip install --user pre-commit          # system Python
@@ -194,80 +222,81 @@ Then run `pre-commit install` from the repo root.
 
 ### Useful commands
 
-All of these run from the repo root. Replace `pre-commit` with
-`poetry -C backend run pre-commit` if you went the Poetry route and don't
-have the standalone binary on PATH.
-
 ```bash
-poetry -C backend run pre-commit run --all-files     # run every hook against the whole repo
-poetry -C backend run pre-commit run ruff --all-files # run a single hook
-poetry -C backend run pre-commit autoupdate          # bump rev pins in .pre-commit-config.yaml
-git commit --no-verify                                # bypass hooks (use sparingly)
+poetry -C backend run pre-commit run --all-files      # run every hook against the whole repo
+poetry -C backend run pre-commit run ruff --all-files  # run a single hook
+poetry -C backend run pre-commit autoupdate            # bump rev pins in .pre-commit-config.yaml
+git commit --no-verify                                 # bypass hooks (use sparingly)
 ```
 
-> Note: bypassing with `--no-verify` is fine for emergency commits, but
-> CI still runs the same checks on the PR, so the failure shifts there.
+> Note: bypassing with `--no-verify` is fine for emergency commits, but CI
+> still runs the same checks on the PR, so the failure shifts there.
 
 ---
 
 ## Run the same checks locally
 
-Reproducing CI locally before pushing is the fastest way to keep the
-pipeline green.
-
 ### Backend
 
 ```bash
 cd backend
+poetry install --with dev
+poetry run ruff check .
+poetry run ruff format --check .
+poetry run pytest
 
-poetry install --with dev          # one-time / when deps change
-poetry run ruff check .            # lint
-poetry run ruff format --check .   # formatting check (no rewrites)
-poetry run pytest                  # unit tests
-
-# Auto-fix what can be fixed:
-poetry run ruff check --fix .      # apply auto-fixable lint rules
-poetry run ruff format .           # rewrite files to canonical format
+# Auto-fix:
+poetry run ruff check --fix .
+poetry run ruff format .
 ```
 
 ### Frontend
 
 ```bash
 cd frontend
+npm ci
+npm run lint
+npm run format:check
 
-npm ci                             # one-time / when lockfile changes
-npm run lint                       # ESLint over the whole repo
-npm run format:check               # Prettier check (no rewrites)
+# Auto-fix:
+npm run lint -- --fix
+npm run format
+```
 
-# Auto-fix what can be fixed:
-npm run lint -- --fix              # apply auto-fixable ESLint rules
-npm run format                     # rewrite files via prettier --write
+### SBOM
+
+```bash
+./scripts/generate-sbom.sh
+git diff --exit-code Documentation/sbom.cyclonedx.json frontend/src/generated/legal-notices.json
+```
+
+### Agent config validation
+
+```bash
+python3 scripts/validate_agent_configs.py
 ```
 
 ---
 
 ## Troubleshooting common failures
 
-| Symptom in the failed job                                          | Likely cause                                                                                                       | Fix                                                                                                          |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------ |
-| `ruff check` reports errors                                        | New code violates a lint rule                                                                                       | Run `poetry run ruff check --fix .` then commit. Inspect the rule docs for any remaining manual fixes.        |
-| `ruff format --check` exits non-zero                               | A file in the diff is not Prettier-/ruff-formatted                                                                  | Run `poetry run ruff format .` and commit the result.                                                         |
-| `pytest` fails on a single test                                    | Genuine regression                                                                                                  | Reproduce locally with `poetry run pytest tests/path/to/test_file.py::test_name -x -vv`.                      |
-| `pytest` fails on `ModuleNotFoundError`                            | A new dep was added with `poetry add` but `poetry.lock` wasn't committed                                            | Commit the updated `poetry.lock`. CI restores the venv from the lockfile hash, so a stale lockfile is invisible until install runs. |
-| `eslint` complains about `Could not find config file`              | Someone deleted `frontend/eslint.config.js` or moved it                                                             | Restore the flat config; ESLint v9 requires it.                                                              |
-| `prettier --check` flags many files                                | A new contributor's editor isn't running Prettier                                                                   | Run `npm run format` once and commit. Add the Prettier extension to your editor and enable "format on save". |
-| `npm ci` fails with `lock file out of sync`                        | `package.json` changed without re-running `npm install`                                                             | Run `npm install` locally, commit the updated `package-lock.json`.                                            |
-| Cached venv looks stale (e.g. wrong package versions)              | A force-pushed `poetry.lock` collided with an older cache key                                                       | Bump the `v1` token in the cache key inside `.github/actions/backend-bootstrap/action.yml` — that invalidates every existing cache entry. |
-| Workflow does not run on a PR                                      | The workflow file or composite action was changed in a way GitHub couldn't parse                                    | Open the Actions tab and check for a "Workflow file invalid" error.                                          |
-| `poetry: command not found` after the install step                 | `~/.local/bin` is not on PATH                                                                                       | Already handled — the workflow appends it to `$GITHUB_PATH`. If you re-introduce a custom Poetry install, do the same. |
-| ESLint warnings appear but build still passes                      | By design — only errors fail the gate. Warnings are advisory.                                                        | Promote a specific rule to `"error"` in `frontend/eslint.config.js` if you want it gated.                    |
-| Pre-commit: `eslint: command not found` or `prettier: command not found` | `frontend/node_modules` is missing — the local frontend hooks reuse the project's pinned binaries                  | Run `cd frontend && npm install`. Re-run `git commit`.                                                       |
-| `pre-commit: command not found` when running `poetry ... run pre-commit` | Backend dev deps not installed yet                                                                                  | Run `cd backend && poetry install --with dev`.                                                               |
-| Pre-commit hook auto-fixed files and the commit aborted            | Expected behaviour — ruff/prettier/eslint rewrite the file on disk so you can review the fix                         | `git add -u` (or stage the fixed paths) and re-run `git commit`.                                              |
-| Pre-commit `check-yaml` flags a workflow file                      | Real YAML syntax error                                                                                                | Fix the YAML, or scope the file in `.pre-commit-config.yaml` if false positive.                              |
-| Start Web Service: `API never became healthy`                      | The FastAPI service crashed on import or failed to bind `:8000` within 30 seconds                                     | Open the failed run, download the `backend-smoke-api-log` artifact, and read the uvicorn traceback. Reproduce locally with `cd backend && APP_ENV=production poetry run taskorbit-api --host 127.0.0.1 --port 8000`. |
-| Start Web Service: backend `/health` payload assertion fails       | A regression changed the `/health` response contract                                                                  | Either restore `status: ok` and `service: taskorbit-backend`, or update the Python assertion block in `start-web-service.yml` if the contract changed intentionally. |
-| Start Web Service: `npm run build` fails on a TypeScript error     | A new `.ts`/`.tsx` change introduces a type error that ESLint doesn't catch                                           | Reproduce locally with `cd frontend && npm run build`. Fix the type or, if intentional, add a `// @ts-expect-error` with justification. |
+| Symptom in the failed job | Likely cause | Fix |
+|---|---|---|
+| `ruff check` reports errors | New code violates a lint rule | Run `poetry run ruff check --fix .` then commit. |
+| `ruff format --check` exits non-zero | A file in the diff isn't ruff-formatted | Run `poetry run ruff format .` and commit. |
+| `pytest` fails on a single test | Genuine regression | Reproduce locally with `poetry run pytest tests/path/to/test_file.py::test_name -x -vv`. |
+| `pytest` fails on `ModuleNotFoundError` | A new dep was added but `poetry.lock` wasn't committed | Commit the updated `poetry.lock`. |
+| `eslint` complains about `Could not find config file` | `frontend/eslint.config.js` deleted or moved | Restore the flat config; ESLint v9 requires it. |
+| `prettier --check` flags many files | A new contributor's editor isn't running Prettier | Run `npm run format` once and commit. |
+| `npm ci` fails with `lock file out of sync` | `package.json` changed without re-running `npm install` | Run `npm install`, commit `package-lock.json`. |
+| Cached venv looks stale | A force-pushed `poetry.lock` collided with an older cache key | Bump the `v1` token in `.github/actions/backend-bootstrap/action.yml`. |
+| `Verify SBOM` fails on `git diff --exit-code` | SBOM/legal-notices artifacts weren't regenerated after a dependency change | Run `./scripts/generate-sbom.sh` and commit the result. |
+| `Validate agent configs` fails | A PR changed agent config JSON in a way that fails schema validation | Run `python3 scripts/validate_agent_configs.py` locally and fix the reported config. |
+| `poetry: command not found` after the install step | `~/.local/bin` not on PATH | Already handled — the workflow appends it to `$GITHUB_PATH`. |
+| Start Web Service: `API never became healthy` | FastAPI crashed on import or failed to bind `:8000` within 30s | Download the `backend-smoke-api-log` artifact. Reproduce locally with `cd backend && APP_ENV=production poetry run taskorbit-api --host 127.0.0.1 --port 8000`. |
+| Start Web Service: `npm run build` fails on a TypeScript error | A new `.ts`/`.tsx` change introduces a type error | Reproduce locally with `cd frontend && npm run build`. |
+| `Deploy to GCP` fails to authenticate | `GCP_SA_KEY` secret missing, expired, or rotated | Check **Settings → Secrets and variables → Actions**; see [Cloud Deployment](Cloud-Deployment) for the current auth model. |
+| Pre-commit hook auto-fixed files and the commit aborted | Expected — ruff/prettier/eslint rewrite the file so you can review the fix | `git add -u` and re-run `git commit`. |
 
 If a step's logs aren't enough to diagnose the issue, click the failing job
 and download the run logs as an artifact for offline inspection.
@@ -279,10 +308,8 @@ and download the run logs as an artifact for offline inspection.
 ### Add type checking (recommended next step)
 
 The projects already configure type checkers; they just aren't gated yet.
-Add a new job inside the existing workflow that owns each language.
 
-Backend — add a job between `format` and `tests` in
-`.github/workflows/backend-lint.yml`:
+Backend — add a job between `format` and `tests` in `backend-lint.yml`:
 
 ```yaml
   typecheck:
@@ -300,8 +327,7 @@ Backend — add a job between `format` and `tests` in
         run: poetry run mypy src
 ```
 
-Frontend — add a job after `format` in
-`.github/workflows/frontend-lint.yml`:
+Frontend — add a job after `format` in `frontend-lint.yml`:
 
 ```yaml
   typecheck:
@@ -318,15 +344,11 @@ Frontend — add a job after `format` in
         run: npm run type-check
 ```
 
-> Note: `npm run build` in the **Start Web Service** workflow already
-> runs `tsc -b`, so a TypeScript regression will fail there too. Adding
-> a dedicated `typecheck` job in `frontend-lint.yml` just gives faster
-> feedback (no Vite build needed).
+> Note: `npm run build` in **Start Web Service** already runs `tsc -b`, so a
+> TypeScript regression fails there too. A dedicated `typecheck` job just
+> gives faster feedback.
 
 ### Add a frontend test job
-
-When tests land, add a `tests` job to `frontend-lint.yml` that depends on
-`format`:
 
 ```yaml
   tests:
@@ -345,69 +367,37 @@ When tests land, add a `tests` job to `frontend-lint.yml` that depends on
 
 …and update this document to mention the new step.
 
-### Add a Docker image build
+### Switch `deploy.yml` to Workload Identity Federation
 
-Both apps ship a multi-stage `Dockerfile`. A separate workflow
-(`docker-build.yml`) can build and (optionally) push images on tags or on
-`main`:
-
-```yaml
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/build-push-action@v6
-        with:
-          context: ./backend
-          target: prod
-          push: false
-```
-
-### Add a deployment workflow
-
-Recommended pattern: a separate workflow (`deploy.yml`) triggered on
-`workflow_run` after the lint/smoke workflows succeed on `main` (for
-example after **Backend Linting**, **Frontend Linting**, and **Start Web
-Service** all complete). It can reuse the Docker image built in the build
-workflow and push to the target environment via OIDC, secrets, or
-environment-protected jobs.
+`deploy.yml` currently authenticates with the static `GCP_SA_KEY` secret.
+`terraform/modules/iam` already provisions a Workload Identity pool + OIDC
+provider for this (output `workload_identity_provider`) — the workflow just
+hasn't been switched over yet. This is the highest-value next change to this
+pipeline; see [Cloud Deployment](Cloud-Deployment) for the target auth model.
 
 ### Branch protection — merges require CI to pass
 
 The default branch (`main`) is protected via GitHub's branch-protection
 settings (**Settings → Branches → main**) so that a pull request can be
-merged only after every CI workflow has passed and at least one reviewer
-has approved. The required status checks tracked there are:
+merged only after CI has passed and at least one reviewer has approved. The
+required status checks are:
 
 - `Backend Linting / 4. Tests (pytest)`
 - `Frontend Linting / 3. Format (Prettier --check)`
 - `Start Web Service / Backend — boot & /health`
 - `Start Web Service / Frontend — production build`
 
-> **Why these four checks?** Each CI workflow chains its stages with
-> `needs:`. The terminal job only goes green when every earlier stage
-> went green, so requiring just the last job of each chain effectively
-> requires the entire pipeline. Listing only four checks also dodges
-> name collisions between the two lint workflows (both have a job
-> called `1. Install`).
-
----
-
-## Suggested project-structure improvements
-
-The current monorepo layout works well with the per-concern workflow
-strategy used here. A few light improvements would make the pipeline
-even more scalable:
-
-- Add a top-level `Makefile` or `justfile` that wraps `poetry run …` and
-  `npm run …` so contributors and CI can call the same target name
-  (e.g. `make lint`, `make test`). This removes the surface area where CI
-  and local commands can drift.
-- Track Python and Node versions in a single `.tool-versions` file (asdf /
-  mise) and reference it from both bootstrap composites so a version bump
-  is a one-line change.
-- When a new service lands (e.g. a LiveKit worker), add a focused
-  workflow file with its own badge — e.g. `worker-lint.yml` — alongside
-  the existing three. The composite actions already encapsulate
-  bootstrap, so a new workflow is only the jobs/stages plus the bootstrap
-  call.
+> **Why these four checks?** Each workflow chains its stages with `needs:`,
+> so the terminal job only goes green when every earlier stage did.
+> Requiring just the last job of each chain effectively requires the entire
+> pipeline, and dodges name collisions between the two lint workflows (both
+> have a job called `1. Install`).
+>
+> `deploy.yml`, `benchmark.yml`, `validate-agent-configs.yml`, and
+> `verify-sbom.yml` are intentionally **not** in this list — they either
+> target `prod` specifically (deploy), run only on a feature branch
+> (benchmark), or gate a narrower concern (config validation, SBOM
+> freshness) than "can this PR merge to main."
 
 ---
 
@@ -429,6 +419,16 @@ cd backend && APP_ENV=production poetry run taskorbit-api --host 127.0.0.1 --por
 curl -fsS http://127.0.0.1:8000/health    # expect {"status":"ok",...}
 kill %1
 cd ../frontend && npm run build           # tsc + vite build
+
+# Verify SBOM workflow
+./scripts/generate-sbom.sh
+git diff --exit-code Documentation/sbom.cyclonedx.json frontend/src/generated/legal-notices.json
+
+# Validate agent configs workflow
+python3 scripts/validate_agent_configs.py
 ```
 
-If those commands pass locally, all three workflows will be green.
+If those commands pass locally, the always-on part of the pipeline will be
+green. `deploy.yml` and `benchmark.yml` aren't reproducible this way — see
+[Cloud Deployment](Cloud-Deployment) and
+[Component Benchmarking](Component-Benchmarking) respectively.

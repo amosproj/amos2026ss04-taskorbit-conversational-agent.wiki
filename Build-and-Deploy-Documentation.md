@@ -1,8 +1,18 @@
 # TaskOrbit Build & Deploy Documentation
 
-## Prerequisites
+**Issue:** [#74 Documentation](https://github.com/amosproj/amos2026ss04-taskorbit-conversational-agent/issues/74)
 
-The following tools are required depending on which path you take.
+This page is the developer-facing quick start for running TaskOrbit locally.
+For deep dives, see:
+
+- [CI/CD Configuration](CiCD-Configuration) — all 7 GitHub Actions workflows in detail
+- [Cloud Deployment](Cloud-Deployment) — how the `prod` deployment, GCP auth, and Terraform infrastructure work
+- [LiveKit Cloud Setup](LiveKit-Cloud-Setup) — full voice/LiveKit credential walkthrough
+- [System Architecture](System-Architecture) — pipeline and backend structure
+
+---
+
+## Prerequisites
 
 **Docker path (recommended):**
 - Docker Desktop — handles Python, Node.js, and PostgreSQL automatically. No other runtimes required.
@@ -30,12 +40,23 @@ cp backend/.env.example backend/.env
 cp frontend/.env.example frontend/.env.local
 ```
 
+Voice requires LiveKit Cloud credentials in `backend/.env` — see
+[LiveKit Cloud Setup](LiveKit-Cloud-Setup) for how to get them. Without them,
+the text path still works.
+
 **Step 3. Start the stack.**
 ```bash
 docker compose up --build
 ```
 
-This starts four services: PostgreSQL (port 5432), FastAPI backend (port 8000), React frontend (port 5173), and the LiveKit voice worker.
+`docker-compose.yml` defines **8 services** with no profile gating, so this
+single command starts all of them: `postgres` (host port **5435**, mapped to
+container `5432` — deliberately offset to avoid clashing with a local Postgres
+install), `backend` (FastAPI, `:8000`), `worker` (LiveKit voice agent,
+`:8001`, exposes `/metrics`), `frontend` (Vite, `:5173`), `prometheus`
+(`:9090`), `loki` (`:3100`), `promtail`, and `grafana` (`:3000`, anonymous
+admin login — **dev only**, never expose this configuration outside your
+machine).
 
 **Step 4. Verify the backend.**
 ```bash
@@ -43,7 +64,8 @@ curl http://localhost:8000/health
 ```
 Expected response: `{"status": "ok", "service": "taskorbit-backend", "version": "0.1.0"}`
 
-**Step 5.** Open http://localhost:5173 to access the frontend.
+**Step 5.** Open http://localhost:5173 to access the frontend. Grafana is at
+http://localhost:3000 if you want to look at metrics/logs locally.
 
 To stop: `docker compose down`
 
@@ -53,8 +75,14 @@ To stop: `docker compose down`
 docker compose up -d postgres
 cd backend
 poetry install
-poetry run uvicorn taskorbit.api.main:app --reload --port 8000
+DATABASE_URL="postgresql://taskorbit:taskorbit@localhost:5435/taskorbit" \
+  poetry run taskorbit-api --reload --port 8000
 ```
+
+The `DATABASE_URL` override is required here: the default in `config.py`
+points at port `5432` (correct for container-to-container traffic inside
+`docker-compose`), but the host-exposed port is `5435`. `taskorbit-api` is
+the same entrypoint used in CI (see [CI/CD Configuration](CiCD-Configuration)).
 
 ### Running the Frontend Locally (Outside Docker)
 
@@ -72,20 +100,20 @@ All credentials go in `backend/.env`. Never commit this file — it is gitignore
 
 | Variable | Purpose |
 |---|---|
-| `DATABASE_URL` | PostgreSQL connection string. Default: `postgresql://taskorbit:taskorbit@localhost:5432/taskorbit` |
-| `OPENAI_API_KEY` | OpenAI API key. Required when using the OpenAI provider. |
-| `OPENAI_MODEL` | OpenAI model name. Default: `gpt-4o-mini` |
-| `GOOGLE_API_KEY` | Google Gemini API key. Required when using the Gemini provider. |
-| `GOOGLE_MODEL` | Gemini model name. Default: `gemini-2.5-flash` |
-| `DEEPGRAM_API_KEY` | Deepgram speech-to-text key. |
-| `DEEPGRAM_MODEL` | Deepgram model. Default: `nova-3` |
-| `DEEPGRAM_LANGUAGE` | Language setting. Default: `multi` (auto-detect) |
-| `ELEVENLABS_API_KEY` | ElevenLabs text-to-speech key. |
-| `ELEVENLABS_VOICE_ID` | Voice ID. Default: `21m00Tcm4TlvDq8ikWAM` (Rachel) |
-| `ELEVENLABS_MODEL` | TTS model. Default: `eleven_multilingual_v2` |
-| `LIVEKIT_URL` | LiveKit server WebSocket URL (`wss://...`) |
-| `LIVEKIT_API_KEY` | LiveKit API key. |
-| `LIVEKIT_API_SECRET` | LiveKit API secret. |
+| `DATABASE_URL` | PostgreSQL connection string. Default: `postgresql://taskorbit:taskorbit@localhost:5432/taskorbit` — override to port `5435` when connecting from outside Docker (see above). |
+| `OPENAI_API_KEY` / `OPENAI_MODEL` | OpenAI provider. Default model: `gpt-4o-mini` |
+| `GOOGLE_API_KEY` / `GOOGLE_MODEL` | Google Gemini provider. Default model: `gemini-2.5-flash` |
+| `OPENROUTER_API_KEY` / `OPENROUTER_MODEL` | OpenRouter provider (open-source models, free tier available) |
+| `OLLAMA_BASE_URL` / `OLLAMA_MODEL` | Self-hosted Ollama provider. Empty `OLLAMA_BASE_URL` disables it. |
+| `DEEPGRAM_API_KEY` / `DEEPGRAM_MODEL` / `DEEPGRAM_LANGUAGE` | Deepgram — can serve STT or TTS, per agent |
+| `ELEVENLABS_API_KEY` / `ELEVENLABS_VOICE_ID` / `ELEVENLABS_MODEL` | ElevenLabs — can serve STT or TTS, per agent |
+| `LIVEKIT_URL` / `LIVEKIT_API_KEY` / `LIVEKIT_API_SECRET` | LiveKit Cloud credentials — see [LiveKit Cloud Setup](LiveKit-Cloud-Setup) |
+
+TaskOrbit supports **four** LLM providers (OpenAI, Google/Gemini, OpenRouter,
+Ollama) selected per-agent, and **two** dual-capable STT/TTS providers
+(Deepgram, ElevenLabs) also selected per-agent — see
+[System Architecture §3–4](System-Architecture#3-llm-provider-layer) for how
+provider selection works in code.
 
 For the frontend, set `VITE_LIVEKIT_URL` in `frontend/.env.local` to the same LiveKit server URL.
 
@@ -103,8 +131,6 @@ Run all pending migrations:
 cd backend
 poetry run alembic upgrade head
 ```
-
-The database schema includes: `conversations`, `conversation_messages`, `tool_executions`, `users`, `agent_configurations`.
 
 To generate a new migration after changing SQLAlchemy models:
 ```bash
@@ -146,65 +172,55 @@ poetry -C backend run pre-commit install
 cd frontend && npm install
 ```
 
-Every commit automatically runs trailing whitespace checks, ruff lint and format for Python, and ESLint and Prettier for TypeScript. If a hook auto-fixes a file, the commit aborts — re-stage and re-commit.
+Every commit automatically runs trailing whitespace checks, ruff lint and
+format for Python, and ESLint and Prettier for TypeScript. If a hook
+auto-fixes a file, the commit aborts — re-stage and re-commit. Full detail in
+[CI/CD Configuration](CiCD-Configuration#pre-commit-hooks-recommended).
 
 ## CI/CD Pipeline
 
-Three GitHub Actions workflows run in parallel on every push and pull request.
+TaskOrbit runs **7** GitHub Actions workflows, not all of which fire on every
+push. Full detail — triggers, jobs, troubleshooting — is in
+[CI/CD Configuration](CiCD-Configuration).
 
-| Workflow | File | What it checks |
+| Workflow | Trigger | What it checks |
 |---|---|---|
-| Backend Linting | `backend-lint.yml` | Python install, `ruff check`, `ruff format --check`, `pytest` |
-| Frontend Linting | `frontend-lint.yml` | Node install, ESLint, Prettier `--check` |
-| Start Web Service | `start-web-service.yml` | Boots FastAPI, curls `/health`, runs `npm run build` |
+| `backend-lint.yml` | Every push/PR, all branches | `ruff check`, `ruff format --check`, `pytest` |
+| `frontend-lint.yml` | Every push/PR, all branches | ESLint, Prettier `--check` |
+| `start-web-service.yml` | Every push, all branches | Boots FastAPI + curls `/health`, `npm run build` |
+| `validate-agent-configs.yml` | PR opened/synchronize/reopened | `scripts/validate_agent_configs.py` |
+| `verify-sbom.yml` | Push to `main`/`prod`, PRs, manual | SBOM + legal-notices freshness (see below) |
+| `benchmark.yml` | Push to `feature/benchmarking-environment`, manual | Dry-run of the benchmarking harness (#86) |
+| `deploy.yml` | After `start-web-service.yml` succeeds on `prod`, manual | Builds & deploys to Cloud Run — see [Cloud Deployment](Cloud-Deployment) |
 
-Branch protection on `main` requires all three pipelines to pass before a pull request can be merged.
+Branch protection on `main` requires `backend-lint.yml`, `frontend-lint.yml`,
+and `start-web-service.yml` to pass before a pull request can be merged.
+
+### SBOM generation
+
+`verify-sbom.yml` installs [Syft](https://github.com/anchore/syft) and runs
+`./scripts/generate-sbom.sh` to regenerate `Documentation/sbom.cyclonedx.json`
+and `frontend/src/generated/legal-notices.json`, then fails the build if the
+committed artifacts don't match what the script produces. The SBOM is
+scripted and CI-enforced, not hand-maintained — see
+[SBOM & Legal Notices](SBOM-&-Legal-Notices) for the full policy.
 
 ## Cloud Deployment
 
-TaskOrbit deploys to Google Cloud Platform via Terraform and GitHub Actions.
+TaskOrbit deploys to Google Cloud Platform (region **`europe-west3`**) via
+Terraform and a GitHub Actions workflow (`deploy.yml`). Full detail —
+authentication, secrets, infrastructure, manual break-glass deploys — is in
+[Cloud Deployment](Cloud-Deployment). Summary:
 
-### Infrastructure
-
-Provisioned by Terraform in the `terraform/` directory:
-- **Cloud Run** — backend, frontend, and voice worker services
-- **Cloud SQL** — PostgreSQL 16, private IP, regional HA, point-in-time recovery
-- **Artifact Registry** — Docker image storage
-- **Secret Manager** — all API keys stored as versioned secrets, never in container images
-- **Cloud Scheduler** — stops Cloud SQL at 22:00 CET, restarts at 07:00 Monday-Friday
-
-### Deployment Pipeline
-
-Pushing to the `prod` branch triggers deployment:
-1. GitHub Actions authenticates to GCP via Workload Identity Federation — no stored service account keys.
-2. Docker images built with `--target prod` and pushed to Artifact Registry.
-3. Cloud Run services updated to new image revisions.
-
-Never push directly to `prod`. Merge feature branches to `main`, verify, then open a merge request from `main` to `prod`.
-
-### Secrets
-
-All sensitive values in GCP Secret Manager under prefix `taskorbit-`. To update a secret:
-```bash
-echo -n "new-value" | gcloud secrets versions add taskorbit-openai-api-key --data-file=-
-```
-
-### Manual Deployment (Break-glass)
-
-```bash
-gcloud auth login
-gcloud auth configure-docker europe-west1-docker.pkg.dev
-docker build --target prod \
-  -t europe-west1-docker.pkg.dev/PROJECT/taskorbit/backend:manual ./backend
-docker push europe-west1-docker.pkg.dev/PROJECT/taskorbit/backend:manual
-gcloud run deploy taskorbit-backend \
-  --image europe-west1-docker.pkg.dev/PROJECT/taskorbit/backend:manual \
-  --region europe-west1
-```
-
-## LiveKit Cloud Setup
-
-1. Sign in at cloud.livekit.io and create or select a project.
-2. Go to **Settings → API Keys → Create key**. Copy the key and secret immediately — shown only once.
-3. Find the WebSocket URL under **Settings → Project** (format: `wss://your-project.livekit.cloud`).
-4. Add to `backend/.env`:
+- `deploy.yml` triggers when `start-web-service.yml` completes successfully
+  on the **`prod`** branch (not `main`), or via manual `workflow_dispatch`.
+- It builds and pushes 3 images (`backend`, `frontend`, `grafana`) to
+  Artifact Registry, then deploys 4 Cloud Run services (`taskorbit-backend`,
+  `taskorbit-worker` — reusing the backend image, `taskorbit-frontend`,
+  `taskorbit-grafana`).
+- GCP authentication currently uses a static service-account key
+  (`GCP_SA_KEY` secret). Workload Identity Federation is already provisioned
+  in `terraform/modules/iam` but **not yet wired into `deploy.yml`** — this is
+  a known, tracked migration, not the current behavior.
+- Never push directly to `prod`. Merge feature branches to `main`, verify,
+  then open a merge request from `main` to `prod`.
