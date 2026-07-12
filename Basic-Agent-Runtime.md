@@ -15,7 +15,7 @@
 
   | Step | Component | Status |                                                                                                                                                         
   |------|-----------|--------|
-  | 1. Detect intent | `MockIntentDetector` | Mocked — see below |                                                                                                                      
+  | 1. Detect intent | `IntentRouter` | Live — LLM-based classification with a confidence gate; see below |
   | 2. Select agent | `AgentRegistry` | Wired |                                                                                                                                         
   | 3. Select active tool | `agent.get_task_definitions()` | Wired (first tool in scope) |
   | 4. Build system prompt | `_build_system_prompt()` | Wired |                                                                                                                         
@@ -27,11 +27,20 @@
   ## Mocked Assumptions
 
   ### Intent Detection
-  `MockIntentDetector` always returns the `book_service_appointment` workflow
-  regardless of the actual prompt content. This mirrors the example schema at                                                                                                           
-  `schemas/examples/agent-task.example.json`.                                                                                                                                           
-                                                                                                                                                                                        
-  Real NLP-based intent routing is tracked in **#18 (Basic LLM Integration)**.                                                                                                          
+  This section originally described the #33-era stub: `MockIntentDetector` always
+  returned the `book_service_appointment` workflow regardless of prompt content.
+
+  **That stub is no longer the live mechanism.** `IntentRouter`
+  (`backend/src/taskorbit/intent/__init__.py`) is wired into
+  `ConversationOrchestrator.__init__` (`self._intent_router = IntentRouter()`) and
+  performs LLM-based classification against `_KNOWN_INTENTS` with a confidence
+  gate -- `requires_clarification=True` is set when confidence is below threshold
+  or the LLM returns no matching intent. Its docstring is explicit: "Replaces
+  MockIntentDetector in the orchestration pipeline."
+
+  `MockIntentDetector` still exists, but only as `IntentRouter`'s internal fallback
+  (`self._fallback = MockIntentDetector()`) and for use in tests -- it is not the
+  live routing path.
                   
   ### LLM Response                                                                                                                                                                      
   At the time of #33, `_call_llm` returned a hardcoded `[Mocked LLM] Received: "..."`
@@ -92,8 +101,9 @@
   └──────────────────────────┴───────────────────────┘
                                                                                                                                                                                         
   ▎ Note: SalesAgent.handle_message() and TechnicalSupportAgent.handle_message()                                                                                                        
-  ▎ currently delegate back to orchestrator.process_message(). Full agent-owned
-  ▎ flow will land when real intent routing replaces MockIntentDetector.                                                                                                                
+  ▎ currently delegate back to orchestrator.process_message(). Real intent
+  ▎ routing (IntentRouter) already replaced MockIntentDetector in the pipeline;
+  ▎ full agent-owned handling of each step is separate, tracked follow-up work.
                                                                                                                                                                                         
   ---                                                                                                                                                                                   
   Tests                                                                                                                                                                                 

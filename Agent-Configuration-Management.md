@@ -337,6 +337,49 @@ curl -X DELETE http://localhost:8000/v1/agent-configs/accd7ed5c06e4462a302772f30
 
 ---
 
+## `/v1/user-agents` — merged template + customization flow
+
+A second, template-aware persistence path alongside `/v1/agent-configs`. It backs the agent-config page's "built-in templates + your customizations" list and the copy-on-write "Save"/"Save as new" behavior.
+
+**Base path:** `/v1/user-agents`
+
+| Method | Path | Behavior |
+|---|---|---|
+| `GET` | `/v1/user-agents` | Merged list: the user's customized copies (`is_customized: true`) **plus** every active default template not yet customized (`is_customized: false`). Built-in templates always appear, so the list never shrinks. |
+| `GET` | `/v1/user-agents/templates` | Raw default templates only (admin/debug view) — not user-specific. |
+| `POST` | `/v1/user-agents` | Always inserts a brand-new row, independent of any template or currently-loaded agent — the correct target for "Save as new". |
+| `PUT` | `/v1/user-agents/{id}` | Two paths depending on what `{id}` is: if it's the primary key of a row the user already owns, that row is updated directly; if it's a template id, the template is cloned into a new row on first save (copy-on-write — `{**template.config, **config_updates}` — the template itself is never mutated), or the user's existing copy of that template is updated on subsequent saves. |
+| `DELETE` | `/v1/user-agents/{id}` | Deletes the user's customized copy only. The agent then reappears as the plain, unmodified template in `GET /v1/user-agents`. |
+
+`GET /v1/user-agents` response shape (`UserAgentResponse`):
+
+```json
+{
+  "id": "...",
+  "template_id": "sales-agent",
+  "name": "My Sales Bot",
+  "config": { "...": "opaque JSON, same shape as /v1/agent-configs' config field" },
+  "is_default": false,
+  "is_customized": true
+}
+```
+
+`user_id` is currently a dependency-injected value, not JWT-derived — see the route module's own note (`api/routes/user_agents.py`).
+
+---
+
+## #203 — Agent-transfer target dropdown
+
+The `agent_transfer` tool editor in the Agent Config UI (`ToolsSection.tsx`, `AgentTransferEditor`) lets an admin pick transfer targets from a dropdown instead of typing raw ids:
+
+- The dropdown is populated from `GET /v1/user-agents` (merged list — built-in templates and the user's customizations).
+- Because a template and the user's customized copy of it are separate rows sharing the same underlying `config.agent_id`/`config.id`, entries are **deduplicated for display** by that shared "logical id" — `list_user_agents_merged` orders the user's own rows before templates, so the customized copy wins the dedup automatically when one exists.
+- Selecting an entry stores the row's **stable, resolvable id** (`entry.id` — a hyphenated template slug like `sales-agent` for built-ins, or a UUID hex for custom agents) into `tool.targets` / `parameters.targets`. This is deliberately **not** `config.agent_id`/`config.id`, which are a separate field used only for `workflow_dependencies`/`allowed_handoffs` matching.
+- This storage choice was confirmed against the backend's actual resolution logic (#212): both the auto-transfer regex normalization (`orchestration/__init__.py`) and the manual-transfer primary-key lookup (`get_agent_configuration_by_id` / `get_default_agent_template`) resolve transfer targets by this same row-level `id` — so what the dropdown stores is exactly what the backend can look up.
+- If the agent list fails to load or is empty, the editor falls back to a free-text input for the target id.
+
+---
+
 ## Other live endpoints (TaskOrbit)
 
 These exist in the current backend but are separate from agent configuration:

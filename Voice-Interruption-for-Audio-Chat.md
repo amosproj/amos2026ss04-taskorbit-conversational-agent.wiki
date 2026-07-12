@@ -67,19 +67,23 @@ useEffect(() => {
 
 #### `backend/src/taskorbit/livekit_agent/session.py` — `AgentSession` configuration
 
+**Current state:** `allow_interruptions` and `min_interruption_duration` are **not** passed as explicit `AgentSession` kwargs — both are left at the LiveKit 1.6.0 framework defaults:
+
 ```python
 AgentSession(
     ...
-    allow_interruptions=True,
-    min_interruption_duration=0.8,
+    # No explicit allow_interruptions / min_interruption_duration here.
+    # Framework defaults apply: min_duration=0.5s, resume_false_interruption=True.
     ...
 )
 ```
 
-| Setting | Value | Effect |
+| Setting | Effective value | Effect |
 |---|---|---|
-| `allow_interruptions` | `True` | Enables livekit-agents to stop TTS and cancel in-flight LLM/synthesis tasks when an interruption signal arrives. |
-| `min_interruption_duration` | `0.8 s` | Ignores interruption signals shorter than 800 ms. Brief noise bursts that slip past the frontend threshold still cannot trigger a backend interruption. |
+| `allow_interruptions` | `True` (LiveKit default) | Enables livekit-agents to stop TTS and cancel in-flight LLM/synthesis tasks when an interruption signal arrives. |
+| `min_interruption_duration` | `0.5 s` (LiveKit default) | Ignores interruption signals shorter than 500 ms. |
+
+A more aggressive override (`min_duration=0.2`, `resume_false_interruption=False`) was tried for snappier barge-in, but it tripped on ambient noise/echo mid-reply and cancelled the agent's own answers — so it was **reverted**. Tuning barge-in more aggressively needs the echo path (headphones / proper AEC) sorted first.
 
 #### Silero VAD — Noise Filtering
 
@@ -88,9 +92,13 @@ The VAD model running in the backend provides a second independent noise gate be
 ```python
 silero.VAD.load(
     activation_threshold=0.7,       # High confidence required to declare speech started
-    deactivation_threshold=0.45,    # Speech must drop well below active level to end
+    deactivation_threshold=0.6,     # Raised 0.45→0.6 (#153): steady ambient noise (e.g. a
+                                     # fan) parked speech probability in the hysteresis band,
+                                     # holding the turn open so end-of-speech never fired
     min_speech_duration=0.2,        # Ignore sub-200 ms bursts (clicks, pops)
-    min_silence_duration=0.55,      # Require 550 ms of silence before closing the turn
+    min_silence_duration=1.5,       # Held at 1.5s by the #102 regression guard — shorter
+                                     # risks a mid-sentence pause splitting one utterance
+                                     # into multiple transcript bubbles
     prefix_padding_duration=0.4,    # Prepend 400 ms of audio to avoid cutting off word starts
 )
 ```
@@ -104,7 +112,7 @@ silero.VAD.load(
 | Detect user voice activity while agent is playing audio | `useVoiceActivityMonitor` actively polls mic amplitude via Web Audio API during `status === "speaking"` |
 | Interrupt agent audio with minimal delay | Frontend fires `sendInterrupt()` concurrently with `mic.enable()`; mic pre-warm eliminates hardware cold-start latency |
 | Cancel ongoing LLM / TTS tasks | `allow_interruptions=True` in `AgentSession` — livekit-agents cancels in-flight synthesis and generation on interrupt signal |
-| Background noises must not trigger interruption | Three-layer defense: frontend amplitude threshold (55) + sustain window (500 ms), backend `min_interruption_duration` (0.8 s), Silero VAD confidence threshold (0.7) |
+| Background noises must not trigger interruption | Three-layer defense: frontend amplitude threshold (55) + sustain window (500 ms), backend `min_interruption_duration` (0.5 s, LiveKit default), Silero VAD confidence threshold (0.7) |
 
 ---
 
@@ -114,5 +122,5 @@ silero.VAD.load(
 |---|---|
 | `frontend/src/hooks/useVoiceActivityMonitor.ts` | Amplitude threshold raised to 55; sustain window raised to 500 ms |
 | `frontend/src/components/chat/InCallControls.tsx` | `handleInterruptAndSpeak()`, mic pre-warm effect, `greetingInProgress` guard on barge-in monitor |
-| `backend/src/taskorbit/livekit_agent/session.py` | `allow_interruptions=True`, `min_interruption_duration=0.8`, Silero VAD explicit params, `encoding="mp3_44100_128"` |
-| `backend/tests/test_livekit_agent.py` | Assertions updated to match new Silero VAD params and `min_interruption_duration` |
+| `backend/src/taskorbit/livekit_agent/session.py` | Originally added explicit `allow_interruptions=True` / `min_interruption_duration=0.8` plus Silero VAD params and `encoding="mp3_44100_128"`. The explicit interruption overrides were later **reverted** (#153, ambient noise/echo false-triggers) — current code leaves interruption handling at LiveKit defaults; Silero VAD params were retuned (`deactivation_threshold` 0.45→0.6, `min_silence_duration` 0.55→1.5) and remain explicit. |
+| `backend/tests/test_livekit_agent.py` | Assertions updated to match the Silero VAD params and interruption behavior current at the time of each change |

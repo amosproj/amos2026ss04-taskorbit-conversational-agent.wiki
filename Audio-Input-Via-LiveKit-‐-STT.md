@@ -1,6 +1,6 @@
 ## Overview
 
-TaskOrbit uses **Deepgram** for speech-to-text, wired into a **livekit-agents** `AgentSession`. Audio flows from the browser microphone through a LiveKit room, gets transcribed, and lands in the orchestrator as a plain-text message. The pipeline is push-to-talk: the backend only processes a turn when the user explicitly presses **Send** along with automatic send if there is a long pause (or silence) lasting greater than ~2 seconds.
+TaskOrbit uses **Deepgram** for speech-to-text, wired into a **livekit-agents** `AgentSession`. Audio flows from the browser microphone through a LiveKit room, gets transcribed, and lands in the orchestrator as a plain-text message. The pipeline is push-to-talk: the backend only produces a reply when the frontend explicitly commits the turn — either the user presses **Send**, or the frontend's own silence detection auto-commits after ~1.5 seconds of quiet. A server-side Silero VAD backstop nudges the frontend to commit early if background noise is preventing its own detection from firing (see "Two Modes" below).
 
 ---
 
@@ -49,19 +49,21 @@ User clicks Send
   → agent.request_reply() + session.generate_reply()
 ```
 
-### 2. Auto-Send on Silence (2-second pause)
+### 2. Auto-Send on Silence (~1.5-second pause)
 
-When the user stops speaking for more than **2 seconds** while the mic is active, the frontend automatically commits the turn — no button press needed.
+When the user stops speaking, the frontend automatically commits the turn — no button press needed. This runs on amplitude, not the backend's Silero VAD:
 
 ```
 User stops speaking
-  → Silero VAD detects silence
-  → 2 s debounce timer starts in the frontend
-  → if no new speech within 2 s: publishData({"type": "commit_turn"})
+  → frontend useSilenceDetection.ts polls mic amplitude (Web Audio API, every 100 ms)
+  → amplitude stays below SILENCE_THRESHOLD (26 of 255) for SILENCE_DURATION_MS (1500 ms)
+  → publishData({"type": "commit_turn"})
   → same path as manual Send
 ```
 
-This is configured via the `silence_threshold_ms` field in the agent config (stored as `AgentConfig.vad.silence_threshold_ms`). The default is **2000 ms**.
+**Backstop:** the backend's Silero VAD independently detects end-of-speech server-side (`turn_handling.turn_detection = "vad"`). On that transition it publishes a `force_commit` nudge over the `taskorbit.force_commit` LiveKit data topic — this rescues the case where ambient noise holds the browser's amplitude analyser above its threshold so the frontend's own detection never fires. The frontend ignores the nudge if it has already committed.
+
+The `1500 ms` figure and the `26`/`30` thresholds are hardcoded constants in `frontend/src/hooks/useSilenceDetection.ts` (tuned for #153, down from 2000 ms / up from 20). They are **not** currently read from any per-agent config field — see Known Limitations below.
 
 Both paths converge at the same `commit_turn` handler in the worker — the backend has no distinction between the two trigger sources.
 
@@ -94,7 +96,13 @@ DEEPGRAM_LANGUAGE=multi
 
 ```python
 AgentSession(
-    vad=silero.VAD.load(),
+    vad=silero.VAD.load(
+        activation_threshold=0.7,
+        deactivation_threshold=0.6,   # raised 0.45→0.6 for #153 (ambient noise)
+        min_speech_duration=0.2,
+        min_silence_duration=1.5,     # held at 1.5s by the #102 regression guard
+        prefix_padding_duration=0.4,
+    ),
     stt=deepgram.STT(
         api_key=cfg.deepgram_api_key,
         model=cfg.deepgram_model,       # "nova-3"
@@ -103,16 +111,17 @@ AgentSession(
     llm=openai.LLM(...),   # placeholder — overridden by llm_node
     tts=elevenlabs.TTS(...),
     turn_handling={
-        "endpointing": {"mode": "manual"},
-        "preemptive_generation": {"preemptive_tts": False},
+        "turn_detection": "vad",
+        "preemptive_generation": {"enabled": False},
     },
 )
 ```
 
 **Key decisions:**
 
-- **`mode: manual`** — disables VAD-based auto-reply on the backend. The session never calls `llm_node` automatically; it only fires when `session.generate_reply()` is called. The 2-second auto-send is implemented on the **frontend** side and still goes through `generate_reply()`.
-- **`preemptive_tts: False`** — prevents the session from pre-warming TTS before a turn is committed, which would call `llm_node` a second time.
+- **`turn_detection: "vad"`** — Silero detects end-of-speech server-side and the framework commits its own turn boundary; this is more noise-robust than the browser's amplitude check alone (#153). It powers the `force_commit` backstop described above, but it does **not** by itself trigger a reply.
+- **Reply generation stays explicitly gated regardless of `turn_detection`.** `OrchestratorAgent.llm_node()` only produces output when `request_reply()` has previously been called (i.e. a `commit_turn` data message was received); the framework's own automatic VAD end-of-turn call into `llm_node` is detected and silently dropped so it can't double-fire a reply.
+- **`preemptive_generation: {"enabled": False}`** — the framework's default is `enabled=True`; disabling it stops the framework from invoking `llm_node` early on a partial/pre-flush transcript, so the worker's commit-driven reply (which reads the live finalized transcript) is the single reply path.
 - The **OpenAI LLM** is a placeholder — `generate_reply()` requires an LLM to be registered but `OrchestratorAgent.llm_node()` fully overrides it. The OpenAI model is never called or billed.
 
 ---
@@ -121,7 +130,7 @@ AgentSession(
 
 **File:** `backend/src/taskorbit/livekit_agent/llm.py`
 
-Even with `mode: manual`, livekit-agents can call `llm_node` preemptively. A flag gates it:
+Even with `turn_detection: "vad"`, livekit-agents can call `llm_node` preemptively on its own end-of-turn detection. A flag gates it:
 
 ```python
 class OrchestratorAgent(Agent):
@@ -144,7 +153,7 @@ class OrchestratorAgent(Agent):
 
 **File:** `backend/src/taskorbit/worker.py`
 
-The worker handles `commit_turn` regardless of whether it came from a manual Send or the 2-second auto-send — the packet is identical:
+The worker handles `commit_turn` regardless of whether it came from a manual Send or the ~1.5-second auto-send — the packet is identical:
 
 ```python
 @ctx.room.on("data_received")
@@ -214,7 +223,7 @@ User taps mic → mic published → Silero VAD gates audio → Deepgram transcri
 
   ┌─ User clicks Send ──────────────────────────────────────────────┐
   │                                                                  │
-  └─ User pauses for > 2 seconds (auto-send, same packet) ──────────┘
+  └─ User pauses for ~1.5 seconds (auto-send, same packet) ─────────┘
                               │
                               ▼
               frontend: publishData({"type": "commit_turn"})
@@ -239,13 +248,14 @@ User taps mic → mic published → Silero VAD gates audio → Deepgram transcri
 | File | Role |
 |---|---|
 | `backend/src/taskorbit/config.py` | Deepgram env vars |
-| `backend/src/taskorbit/livekit_agent/session.py` | STT + VAD wiring, manual endpointing |
-| `backend/src/taskorbit/livekit_agent/llm.py` | Push-to-talk guard, ChatContext → Message conversion |
-| `backend/src/taskorbit/worker.py` | `commit_turn` handler (shared by manual + auto-send) |
+| `backend/src/taskorbit/livekit_agent/session.py` | STT + VAD wiring, `turn_detection: "vad"` |
+| `backend/src/taskorbit/livekit_agent/llm.py` | Push-to-talk guard (`request_reply`/`_reply_requested`), ChatContext → Message conversion |
+| `backend/src/taskorbit/worker.py` | `commit_turn` handler (shared by manual + auto-send); publishes `force_commit` backstop on server-side VAD end-of-speech |
 | `backend/src/taskorbit/orchestration/__init__.py` | Current-turn extraction, overlap deduplication |
 | `frontend/src/hooks/useAgentTranscription.ts` | LiveKit transcription stream subscription |
-| `frontend/src/components/ConversationalChat.tsx` | Word accumulator, 2 s auto-send debounce |
-| `frontend/src/types/agentConfig.ts` | `silence_threshold_ms` config field |
+| `frontend/src/hooks/useSilenceDetection.ts` | Amplitude-based silence detection driving the ~1.5 s auto-send |
+| `frontend/src/components/ConversationalChat.tsx` | Word accumulator; wires up auto-send via `useSilenceDetection` |
+| `frontend/src/types/agentConfig.ts` | `vad.silence_threshold_ms` field (unwired placeholder — see Known Limitations) |
 
 ---
 
@@ -254,7 +264,7 @@ User taps mic → mic published → Silero VAD gates audio → Deepgram transcri
 1. Start the stack: `docker compose up --build`
 2. Open `http://localhost:5173` → click **Start Session**
 3. **Manual send**: speak a sentence, click Send → echo appears word-by-word with blinking cursor
-4. **Auto-send**: speak a sentence, stop talking — after 2 seconds the turn commits automatically without clicking Send
+4. **Auto-send**: speak a sentence, stop talking — after ~1.5 seconds the turn commits automatically without clicking Send
 5. Worker logs should show `[STT] <your sentence>` exactly once per committed turn
 
 ---
@@ -265,5 +275,5 @@ User taps mic → mic published → Silero VAD gates audio → Deepgram transcri
 |---|---|
 | Language detection per-agent | `deepgram_language` is global; no per-session override. `language/__init__.py` raises `NotImplementedError`. |
 | Real LLM | Orchestrator currently echoes input. LLM wiring is a future sprint. |
-| `silence_threshold_ms` not yet wired to backend | The config field exists in the schema; the 2 s value is currently hardcoded in the frontend debounce. |
+| `silence_threshold_ms` not wired | This field only exists on the frontend's wider, forward-looking `AgentConfig.vad` type (`frontend/src/types/agentConfig.ts`) — it is not part of the backend's strict orchestrator `AgentConfig` (see [Agent Task Schema](Agent-Task-Schema)) and is never read at runtime. The real ~1.5 s timing is two independent hardcoded values: `SILENCE_DURATION_MS = 1500` in `useSilenceDetection.ts` (frontend) and `min_silence_duration = 1.5` in the backend's Silero VAD config. |
 

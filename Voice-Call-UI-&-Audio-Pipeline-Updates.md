@@ -83,11 +83,11 @@ This is distinct from silence detection (which fires ~2 seconds after the user *
 | Frontend barge-in (`useVoiceActivityMonitor`) | `SPEECH_THRESHOLD` | `55` (up from `35`) |
 | Frontend barge-in (`useVoiceActivityMonitor`) | `SPEECH_SUSTAIN_MS` | `500 ms` (up from `300 ms`) |
 | Backend Silero VAD | `activation_threshold` | `0.7` |
-| Backend Silero VAD | `deactivation_threshold` | `0.45` |
+| Backend Silero VAD | `deactivation_threshold` | `0.6` (raised again, 0.45→0.6, for #153 — ambient fan noise held the turn open) |
 | Backend Silero VAD | `min_speech_duration` | `0.2 s` |
-| Backend Silero VAD | `min_silence_duration` | `0.55 s` |
+| Backend Silero VAD | `min_silence_duration` | `1.5 s` (raised again, 0.55→1.5, held by the #102 regression guard) |
 | Backend Silero VAD | `prefix_padding_duration` | `0.4 s` |
-| Backend LiveKit | `min_interruption_duration` | `0.8 s` (up from `0.5 s`) |
+| Backend LiveKit | `min_interruption_duration` | Later **reverted** to the `0.5 s` LiveKit default — a more aggressive `0.2 s`/`resume_false_interruption=False` override was tried but caused ambient noise/echo to cancel the agent's own answers (#153) |
 
 **Files:** `frontend/src/hooks/useVoiceActivityMonitor.ts`, `backend/src/taskorbit/livekit_agent/session.py`
 

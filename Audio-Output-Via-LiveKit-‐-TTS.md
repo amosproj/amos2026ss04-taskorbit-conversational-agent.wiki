@@ -51,39 +51,63 @@ The old `VoicePipelineAgent` + `_run_tts()` pattern (in-repo worker) has been re
 
 ### Voice Path — `AgentSession` (LiveKit)
 
-`build_agent_session()` in `livekit_agent/session.py` constructs an `AgentSession` with ElevenLabs TTS wired in. LiveKit Cloud Agents dispatch the session; there is no in-repo worker process.
+`build_agent_session()` in `livekit_agent/session.py` constructs an `AgentSession`. TTS defaults to ElevenLabs but is selected per-agent (see "Per-Agent Provider Selection" below). LiveKit Cloud Agents dispatch the session; there is no in-repo worker process.
 
 ```python
 # backend/src/taskorbit/livekit_agent/session.py
 from livekit.agents import AgentSession
 from livekit.plugins import deepgram, elevenlabs, openai, silero
 
-def build_agent_session(*, settings: Settings | None = None) -> AgentSession:
+def build_agent_session(*, settings=None, agent_config=None) -> AgentSession:
     cfg = settings or get_settings()
+    stt = _build_stt(cfg, agent_config)   # Deepgram or ElevenLabs, per agent_config.stt.provider
+    tts = _build_tts(cfg, agent_config)   # Deepgram or ElevenLabs, per agent_config.tts.provider
     return AgentSession(
-        vad=silero.VAD.load(),
-        stt=deepgram.STT(
-            api_key=cfg.deepgram_api_key,
-            model=cfg.deepgram_model,
-            language=cfg.deepgram_language,   # default: "multi"
+        vad=silero.VAD.load(
+            activation_threshold=0.7,
+            deactivation_threshold=0.6,
+            min_speech_duration=0.2,
+            min_silence_duration=1.5,
+            prefix_padding_duration=0.4,
         ),
+        stt=stt,
         llm=openai.LLM(                        # placeholder — overridden by OrchestratorAgent.llm_node
             model=cfg.openai_model,
             api_key=cfg.openai_api_key or "sk-placeholder-not-used",
         ),
-        tts=elevenlabs.TTS(
-            api_key=cfg.elevenlabs_api_key,
-            voice_id=cfg.elevenlabs_voice_id,  # default: Rachel
-            model=cfg.elevenlabs_model,        # "eleven_multilingual_v2"
-        ),
+        tts=tts,
         turn_handling={
-            "endpointing": {"mode": "manual"},           # push-to-talk
-            "preemptive_generation": {"preemptive_tts": False},
+            "turn_detection": "vad",                     # server-side Silero end-of-turn (#153)
+            "preemptive_generation": {"enabled": False},
         },
     )
 ```
 
 The `OrchestratorAgent` in `livekit_agent/llm.py` overrides `llm_node()` to route inference through `ConversationOrchestrator` instead of the OpenAI plugin. It guards against preemptive generation calls via a `request_reply()` flag — the session only produces a reply when `generate_reply()` is called explicitly from the data channel handler.
+
+### Per-Agent Provider Selection (#135)
+
+STT and TTS provider selection is no longer hardcoded to Deepgram/ElevenLabs — `build_agent_session()` calls `_build_stt(cfg, agent_config)` and `_build_tts(cfg, agent_config)`, which read `agent_config.stt.provider` / `agent_config.tts.provider` (`STTProvider` / `TTSProvider` — `"deepgram" | "elevenlabs"` for both stages independently) and construct the matching plugin. When `agent_config` is absent or a field is empty, the historical env defaults apply (Deepgram STT, ElevenLabs TTS).
+
+`_build_tts` includes a Deepgram branch alongside the ElevenLabs one:
+
+```python
+# backend/src/taskorbit/livekit_agent/session.py
+def _build_tts(cfg, agent_config):
+    tts_cfg = agent_config.tts if agent_config is not None else None
+
+    if tts_cfg is not None and tts_cfg.provider == TTSProvider.DEEPGRAM:
+        # Aura voices are encoded in the model name; voice_id is unused here.
+        model = _resolve_model(..., fallback="aura-2-andromeda-en")
+        return deepgram.TTS(
+            api_key=cfg.deepgram_api_key,
+            model=model,
+            encoding="linear16",   # pinned explicitly so a plugin upgrade
+        )                         # cannot silently change audio characteristics
+    # ... else falls through to the ElevenLabs branch shown above
+```
+
+Symmetrically, `_build_stt` has an ElevenLabs branch (`elevenlabs.STT`, default model `scribe_v2_realtime`) alongside the Deepgram one. Provider-selection source (config vs. env fallback) is logged distinctly (`stt_selected` / `tts_selected`, `source="config"` vs the no-config path) so a provider-switching failure in production is visible rather than silent.
 
 ### Text Path — REST Endpoint
 
