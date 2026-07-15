@@ -1,4 +1,4 @@
-# Transitive Workflow Dependencies
+
 
 ## TaskOrbit runs **multi-agent prerequisite chains** over **voice**. When agent A depends on B and B depends on C, the engine runs **C → B → A** at runtime — even when A only lists B in Agent Config.
 
