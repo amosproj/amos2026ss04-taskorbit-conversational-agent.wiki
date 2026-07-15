@@ -1,6 +1,10 @@
+# Transitive Workflow Dependencies
+
 ## TaskOrbit runs **multi-agent prerequisite chains** over **voice**. When agent A depends on B and B depends on C, the engine runs **C → B → A** at runtime — even when A only lists B in Agent Config.
 
 > **Note:** TaskOrbit is **voice-first**. The typed text input is legacy and will be **removed in upcoming sprints**. Manual testing uses **mic → Send** and the **Proceed** card. Backend automated tests still use text HTTP requests.
+
+> **⚠️ Important Update (Feature #71):** This page covers the static, linear workflow engine. The orchestrator now supports a **Conditional Workflow Engine**. If an agent has `conditional_prerequisites` (when/then rules) configured, the static `workflow_dependencies` array described below is ignored when a specific intent is matched. Static transitive workflows now strictly act as a **fallback path** if the user's speech is too ambiguous to trigger dynamic intent routing.
 
 ---
 
@@ -171,6 +175,3 @@ poetry run pytest tests/test_workflow_engine.py -q
 | Title shows "General Inquiry" | Use latest build; title should stay **Customer Entry** |
 | UI Proceed but wrong voice step | Worker `workflow_state` sync; hard refresh |
 | No Proceed card | Entry agent has prerequisites; STT/LLM/TTS models filled |
-
----
-
